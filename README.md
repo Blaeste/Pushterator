@@ -1,15 +1,14 @@
 # Pushterator
 
 <p align="center">
-  <img src="docs/images/home.svg" alt="Pushterator: the 42PAL logo and the push_swap projects found" width="760">
+  <img src="docs/images/home.png" alt="The first screen: the push_swap projects found on the computer" width="760">
 </p>
 
-A tester for **push_swap** (the subject of 2026, version 1.2), with the interface of
-[42pal](https://github.com/Blaeste/42pal): the moving 42PAL logo, the cards, the colors. It builds your project
-on a copy, checks the Makefile, the code, the README and the norm, runs push_swap (and your checker) on hundreds
-of cases, tries each of your four strategies and measures their complexity, checks `--bench`, rates the
-benchmarks of 100 and 500 numbers, looks for leaks with valgrind, and shows everything live. A visualizer plays
-your sort, operation by operation, strategy by strategy.
+A tester for **push_swap** (the subject of 2026, version 1.2). It builds your project on a copy, checks the
+Makefile, the code, the README and the norm, runs push_swap (and your checker) on hundreds of cases, tries each
+of your four strategies and measures their complexity, checks `--bench`, rates the benchmarks of 100 and 500
+numbers, looks for leaks with valgrind, and shows everything live. A visualizer plays your sort, operation by
+operation, strategy by strategy.
 
 ## Install
 
@@ -37,7 +36,7 @@ folders inside (★ for a project, `..` to go up): ↑↓ move, Enter opens a fo
 completes.
 
 <p align="center">
-  <img src="docs/images/run.svg" alt="A run: the tests by suite, the strategies, --bench, the benchmarks and their levels" width="760">
+  <img src="docs/images/run.png" alt="A run: the tests by suite, the strategies, --bench, the benchmarks and their levels" width="760">
 </p>
 
 During the run, the checks and the failures show as they come, with a bar of the tests and the benchmarks
@@ -80,14 +79,14 @@ The levels of the benchmarks, for the worst run:
 ## The visualizer
 
 `v` after a run plays the worst run of the benchmark of 100 with your push_swap;
-`./pushterator ../push_swap --visualize` opens it at once (42pal opens it this way, with `v` in its results). The stacks a and b are drawn
+`./pushterator ../push_swap --visualize` opens it at once (42pal opens it this way). The stacks a and b are drawn
 as columns of bars, two numbers a line, each as long as its rank; the numbers the last operation moved shine.
 On the side: the operation now, the last ones, the count of each, and a recap: the time push_swap took and
 its operations, the operations per number and their level, the strategy and class push_swap gives itself with
 `--bench`, the time of the playback, the disorder at the start and now, and the most numbers b held.
 
 <p align="center">
-  <img src="docs/images/visualizer.svg" alt="The visualizer: the stacks a and b as bars, the operation now, the counts and the recap" width="760">
+  <img src="docs/images/visualizer.png" alt="The visualizer: the stacks a and b as bars, the operation now, the counts and the recap" width="760">
 </p>
 
 | Key | Effect |

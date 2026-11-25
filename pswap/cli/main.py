@@ -20,7 +20,7 @@ from pswap.cases import STEPS
 PAL42_SETTINGS = Path.home() / ".42pal" / "settings.json"
 
 def parse_args(argv):
-	parser = argparse.ArgumentParser(prog="pushterator", description="A tester of push_swap, with the interface of 42pal.")
+	parser = argparse.ArgumentParser(prog="pushterator", description="A tester of push_swap (subject of 2026).")
 	parser.add_argument("folder", nargs="?", help="the folder of the push_swap project (asked when not given)")
 	parser.add_argument("--version", action="version", version=f"pushterator {__version__}")
 	parser.add_argument("--plain", action="store_true", help="the report line by line, instead of the full screen")
