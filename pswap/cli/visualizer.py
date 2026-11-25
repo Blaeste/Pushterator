@@ -1,9 +1,13 @@
-"""The visualizer: the stacks a and b drawn as bars, the operations of push_swap played one by one.
+"""The visualizer: push_swap at work, the stacks a and b drawn as columns of bars.
 
-Each number is a bar as high as its rank, in the colors of the logo; with
-more numbers than columns, neighbours share a column. Space plays or
-pauses, ← and → go one operation back or forward, + and - change the
-speed, s changes the size (5, 100, 500), n gives another list.
+Each number is a horizontal bar as long as its rank, in the colors of the
+logo, two numbers a line (half blocks); with more numbers than room,
+neighbours share a bar. The numbers the last operation moved shine. On the
+side: the operation now, the last ones, the count of each, and the
+disorder of a as it falls. Space plays or pauses, ← and → step, + and -
+change the speed, 1 to 4 sort the same numbers again with --simple,
+--medium, --complex or --adaptive, s changes the size, d the disorder, n
+gives another list.
 """
 
 import random
@@ -11,42 +15,85 @@ import random
 from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
+from textual.containers import Horizontal
 from textual.screen import Screen
 from textual.widgets import Static
 
+from pswap.disorder import disorder, with_disorder
 from pswap.i18n import N_, t
 from pswap.run import run_program
-from pswap.stacks import Stacks, parse_operations
+from pswap.stacks import OPERATIONS, Stacks, parse_operations
 
 GRADIENT = ["#5eead4", "#67e8f9", "#7dd3fc", "#93c5fd", "#a5b4fc", "#c4b5fd", "#d8b4fe"]
-PARTS = "▁▂▃▄▅▆▇"
+LIT = "#ffffff"
 # Operations a second, from the slowest to the fastest.
 SPEEDS = (2, 5, 15, 40, 100, 250, 600, 1500, 4000)
-SIZES = (5, 100, 500)
+SIZES = (5, 10, 50, 100, 500)
+STRATEGIES = ("simple", "medium", "complex", "adaptive")
+# The disorders d goes through: low, medium (for the adaptive strategy), random, reversed.
+DISORDERS = (0.1, 0.35, 0.5, 1.0)
 FRAMES = 30
+# The color of each family of operations.
+FAMILIES = {"s": "#f9a8d4", "p": "#fbbf24", "r": "#67e8f9", "rr": "#c4b5fd"}
 
-def draw_stack(ranks, size, width, height, column=1):
-	"""`height` lines drawing a stack: a bar per number (its rank out of `size`), the top of the stack on the left.
+def family_color(operation):
+	if operation.startswith("rr") and len(operation) == 3:
+		return FAMILIES["rr"]
+	return FAMILIES["r"] if operation in ("ra", "rb", "rr") else FAMILIES[operation[0]]
 
-	With more numbers than `width` columns, neighbours share a column (the
-	mean of their ranks). `column`: the width of a bar, in characters.
+def _color(rank, size):
+	return GRADIENT[min(len(GRADIENT) - 1, int(rank * len(GRADIENT) / max(size, 1)))]
+
+def draw_column(ranks, size, width, height, lit=()):
+	"""`height` lines drawing a stack, its top first: two numbers a line, each a bar as long as its rank.
+
+	ranks: the rank of each number (0 for the smallest, out of `size`). With
+	more numbers than 2 × height, neighbours share a bar (the mean of their
+	ranks). lit: the places in the stack of the numbers that shine.
 	"""
-	if len(ranks) * column > width and ranks:
-		groups = width // column or 1
-		buckets = [ranks[len(ranks) * i // groups:len(ranks) * (i + 1) // groups] for i in range(groups)]
-		ranks = [sum(bucket) / len(bucket) for bucket in buckets if bucket]
-	levels = [round((rank + 1) * height * 8 / max(size, 1)) for rank in ranks]
-	colors = [GRADIENT[min(len(GRADIENT) - 1, int(rank * len(GRADIENT) / max(size, 1)))] for rank in ranks]
+	bars = []
+	room = height * 2
+	if len(ranks) > room:
+		for i in range(room):
+			group = range(len(ranks) * i // room, len(ranks) * (i + 1) // room)
+			if group:
+				mean = sum(ranks[place] for place in group) / len(group)
+				bars.append((mean, any(place in lit for place in group)))
+	else:
+		bars = [(rank, place in lit) for place, rank in enumerate(ranks)]
+	bars += [None] * (room - len(bars))
 	lines = []
 	for row in range(height):
-		floor = (height - 1 - row) * 8
+		upper, lower = bars[row * 2], bars[row * 2 + 1]
 		line = Text()
-		for level, color in zip(levels, colors):
-			filled = level - floor
-			cell = "█" if filled >= 8 else (PARTS[filled - 1] if filled > 0 else " ")
-			line.append(cell * column, style=color)
+		cells = []
+		for x in range(width):
+			up = upper is not None and x < round((upper[0] + 1) * width / max(size, 1))
+			down = lower is not None and x < round((lower[0] + 1) * width / max(size, 1))
+			up_color = (LIT if upper[1] else _color(upper[0], size)) if up else None
+			down_color = (LIT if lower[1] else _color(lower[0], size)) if down else None
+			if up and down:
+				cells.append(("▀", f"{up_color} on {down_color}"))
+			elif up:
+				cells.append(("▀", up_color))
+			elif down:
+				cells.append(("▄", down_color))
+			else:
+				cells.append((" ", ""))
+		# Neighbours of the same look in one piece: fewer spans to draw.
+		for char, style in cells:
+			if line.spans and line.spans[-1].style == style and line.plain.endswith(char) and style:
+				line.append(char, style=style)
+			else:
+				line.append(char, style=style or None)
 		lines.append(line)
 	return lines
+
+def _moved(operation):
+	"""The places in a and in b of the numbers an operation moved: the top ones, or the bottom one for rra."""
+	a = {"sa": {0, 1}, "ss": {0, 1}, "pa": {0}, "ra": {-1}, "rr": {-1}, "rra": {0}, "rrr": {0}}.get(operation, set())
+	b = {"sb": {0, 1}, "ss": {0, 1}, "pb": {0}, "rb": {-1}, "rr": {-1}, "rrb": {0}, "rrr": {0}}.get(operation, set())
+	return a, b
 
 class VisualizerScreen(Screen):
 	"""push_swap at work on `numbers`, played operation by operation."""
@@ -59,7 +106,12 @@ class VisualizerScreen(Screen):
 		("equals_sign", "speed(1)", "Faster"),
 		("minus", "speed(-1)", "Slower"),
 		("home", "restart", "From the start"),
+		("1", "strategy('simple')", "--simple"),
+		("2", "strategy('medium')", "--medium"),
+		("3", "strategy('complex')", "--complex"),
+		("4", "strategy('adaptive')", "--adaptive"),
 		("s", "size", "Another size"),
+		("d", "disorder", "Another disorder"),
 		("n", "new", "Another list"),
 		("escape", "back", "Back"),
 	]
@@ -69,6 +121,7 @@ class VisualizerScreen(Screen):
 		self.program = program
 		self.numbers = list(numbers)
 		self.timeout = timeout
+		self.strategy = None
 		self.operations = None
 		self.error = None
 		self.index = 0
@@ -76,29 +129,37 @@ class VisualizerScreen(Screen):
 		self.speed = SPEEDS.index(40) if len(self.numbers) > 10 else SPEEDS.index(5)
 		self.budget = 0.0
 		self.stacks = Stacks(self.numbers)
+		self.counts = dict.fromkeys(OPERATIONS, 0)
+		self.ranks = {}
+		self.start_disorder = disorder(self.numbers)
+		self.target = None
 		self.rng = random.Random()
 
 	def compose(self) -> ComposeResult:
 		yield Static(id="viz-header")
-		yield Static(id="viz-a")
-		yield Static(id="viz-b")
-		yield Static(id="viz-status")
+		with Horizontal(id="viz-body"):
+			yield Static(id="viz-a")
+			yield Static(id="viz-b")
+			yield Static(id="viz-now")
 		yield Static(id="viz-hints")
 
 	def on_mount(self):
 		self.query_one("#viz-header").border_title = " 42pal · pushterator · visualizer "
 		self.query_one("#viz-a").border_title = " a "
 		self.query_one("#viz-b").border_title = " b "
+		self.query_one("#viz-now").border_title = f" {t('now')} "
 		from pswap.cli.tui import hints
 		self.query_one("#viz-hints", Static).update(hints([("space", N_("play")), ("←→", N_("step")),
-			("+-", N_("speed")), ("s", N_("size")), ("n", N_("another list")), ("esc", N_("back"))]))
+			("+-", N_("speed")), ("1-4", N_("strategy")), ("s", N_("size")), ("d", N_("disorder")),
+			("n", N_("another list")), ("esc", N_("back"))]))
 		self.set_interval(1 / FRAMES, self.tick)
 		self.load()
 
 	@work(thread=True, exclusive=True)
 	def load(self):
-		"""push_swap on the numbers: its operations, or why there are none."""
-		run = run_program(self.program, [str(number) for number in self.numbers], timeout=self.timeout)
+		"""push_swap on the numbers (with the strategy chosen): its operations, or why there are none."""
+		args = ([f"--{self.strategy}"] if self.strategy else []) + [str(number) for number in self.numbers]
+		run = run_program(self.program, args, timeout=self.timeout)
 		operations, wrong = parse_operations(run.stdout)
 		if run.failed or run.timed_out or run.signal:
 			error = run.failed or (t("more than {seconds} s", seconds=self.timeout) if run.timed_out else run.signal)
@@ -114,6 +175,7 @@ class VisualizerScreen(Screen):
 		self.error = error
 		self.operations = operations
 		self.ranks = {number: rank for rank, number in enumerate(sorted(self.numbers))}
+		self.start_disorder = disorder(self.numbers)
 		self.action_restart()
 
 	def tick(self):
@@ -131,6 +193,7 @@ class VisualizerScreen(Screen):
 	def forward(self, count):
 		for operation in self.operations[self.index:self.index + count]:
 			self.stacks.apply(operation)
+			self.counts[operation] += 1
 		self.index = min(len(self.operations), self.index + count)
 
 	def action_play(self):
@@ -151,6 +214,7 @@ class VisualizerScreen(Screen):
 			# Back: played again from the start, up to one operation before.
 			target = max(0, self.index + step)
 			self.stacks = Stacks(self.numbers)
+			self.counts = dict.fromkeys(OPERATIONS, 0)
 			self.index = 0
 			self.forward(target)
 		self.draw()
@@ -161,23 +225,42 @@ class VisualizerScreen(Screen):
 
 	def action_restart(self):
 		self.stacks = Stacks(self.numbers)
+		self.counts = dict.fromkeys(OPERATIONS, 0)
 		self.index = 0
 		self.budget = 0.0
 		self.playing = False
 		self.draw()
 
+	def action_strategy(self, strategy):
+		"""The same numbers sorted again with another selector of the subject."""
+		self.strategy = strategy
+		self.reload()
+
 	def action_size(self):
 		size = len(self.numbers)
-		self.new_numbers(SIZES[(SIZES.index(size) + 1) % len(SIZES)] if size in SIZES else SIZES[0])
+		size = SIZES[(SIZES.index(size) + 1) % len(SIZES)] if size in SIZES else SIZES[0]
+		self.new_numbers(size, self.target)
+
+	def action_disorder(self):
+		target = DISORDERS[(DISORDERS.index(self.target) + 1) % len(DISORDERS)] if self.target in DISORDERS else DISORDERS[0]
+		self.new_numbers(len(self.numbers), target)
 
 	def action_new(self):
-		self.new_numbers(len(self.numbers))
+		self.new_numbers(len(self.numbers), self.target)
 
-	def new_numbers(self, size):
-		self.numbers = self.rng.sample(range(-10000, 10000), size)
+	def new_numbers(self, size, target=None):
+		self.target = target
+		if target is None:
+			self.numbers = self.rng.sample(range(-10000, 10000), size)
+		else:
+			self.numbers = with_disorder(self.rng, size, target, -10000, 10000)
+		self.reload()
+
+	def reload(self):
 		self.operations = None
 		self.playing = False
 		self.stacks = Stacks(self.numbers)
+		self.counts = dict.fromkeys(OPERATIONS, 0)
 		self.index = 0
 		self.draw()
 		self.load()
@@ -190,35 +273,59 @@ class VisualizerScreen(Screen):
 
 	def draw(self):
 		header = Text(t("{count} numbers", count=len(self.numbers)), style="bold #e0e7ff")
+		header.append("   " + (f"--{self.strategy}" if self.strategy else t("default strategy")), style="bold #a5b4fc")
+		header.append("   " + t("disorder {disorder:.2f}%", disorder=self.start_disorder * 100), style="#9ca3af")
+		if self.operations is not None:
+			header.append("   " + t("{count} operations", count=len(self.operations)), style="bold #e0e7ff")
 		header.append("   " + t("speed {speed} operations/s", speed=SPEEDS[self.speed]), style="#9ca3af")
 		self.query_one("#viz-header", Static).update(header)
-		status = self.query_one("#viz-status", Static)
+		now = self.query_one("#viz-now", Static)
 		if self.operations is None:
-			status.update(Text(t("push_swap is sorting…"), style="#fbbf24"))
+			now.update(Text(t("push_swap is sorting…"), style="#fbbf24"))
 			return
-		width = max(10, self.size.width - 6)
-		height = max(3, (self.size.height - 11) // 2)
+		last = self.operations[self.index - 1] if self.index else None
+		lit_a, lit_b = _moved(last) if last else (set(), set())
 		size = len(self.numbers)
-		column = max(1, min(6, width // max(size, 1)))
-		ranks = getattr(self, "ranks", {})
-		for name, stack in (("#viz-a", self.stacks.a), ("#viz-b", self.stacks.b)):
-			lines = draw_stack([ranks.get(number, 0) for number in stack], size, width, height, column)
+		for name, stack, lit in (("#viz-a", self.stacks.a, lit_a), ("#viz-b", self.stacks.b, lit_b)):
+			widget = self.query_one(name, Static)
+			width = max(4, widget.size.width - 4)
+			height = max(2, widget.size.height - 2)
+			places = {len(stack) + place if place < 0 else place for place in lit}
+			lines = draw_column([self.ranks.get(number, 0) for number in stack], size, width, height, places)
 			text = Text()
 			for number, line in enumerate(lines):
 				text.append_text(line)
 				if number < len(lines) - 1:
 					text.append("\n")
-			self.query_one(name, Static).update(text)
+			widget.update(text)
+		now.update(self.side(last))
+
+	def side(self, last):
+		"""The side panel: the operation now, the progress, the last ones, the count of each, the disorder of a."""
 		total = len(self.operations)
-		line = Text(t("operation {index}/{total}", index=self.index, total=total), style="bold")
-		if self.index:
-			line.append(f"   {self.operations[self.index - 1]}", style="bold #a5b4fc")
-		line.append("   " + t("a: {a} · b: {b}", a=len(self.stacks.a), b=len(self.stacks.b)), style="#9ca3af")
+		text = Text()
 		if self.error:
-			line.append("   ✗ " + self.error, style="bold red")
-		elif self.index == total:
-			line.append("   ✓ " + t("sorted") if self.stacks.sorted else "   ✗ " + t("not sorted"),
+			text.append("✗ " + self.error + "\n\n", style="bold red")
+		text.append(f" {last or '·'} ", style=f"bold reverse {family_color(last)}" if last else "bold #4b5563")
+		text.append("   " + t("operation {index}/{total}", index=self.index, total=total) + "\n", style="bold")
+		filled = round(24 * self.index / total) if total else 24
+		text.append("━" * filled, style="#a5b4fc")
+		text.append("─" * (24 - filled) + "\n", style="#2a2f3a")
+		for operation in self.operations[max(0, self.index - 12):self.index]:
+			text.append(operation + " ", style=family_color(operation))
+		text.append("\n\n")
+		most = max(self.counts.values()) or 1
+		for operation in OPERATIONS:
+			count = self.counts[operation]
+			text.append(f"{operation:4}", style=family_color(operation))
+			text.append(f"{count:6} ", style="#e0e7ff" if count else "#4b5563")
+			text.append("▇" * round(10 * count / most) + "\n", style=family_color(operation))
+		text.append("\n" + t("disorder of a: {disorder:.2f}%", disorder=disorder(list(self.stacks.a)) * 100) + "\n",
+			style="#9ca3af")
+		text.append(t("a: {a} · b: {b}", a=len(self.stacks.a), b=len(self.stacks.b)) + "\n", style="#9ca3af")
+		if self.index == total and not self.error:
+			text.append("✓ " + t("sorted") if self.stacks.sorted else "✗ " + t("not sorted"),
 				style="bold green" if self.stacks.sorted else "bold red")
 		elif not self.playing:
-			line.append("   " + t("paused"), style="dim")
-		status.update(line)
+			text.append(t("paused"), style="dim")
+		return text

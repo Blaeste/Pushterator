@@ -157,18 +157,28 @@ VisualizerScreen {
 	background: #151821;
 }
 
-#viz-a, #viz-b {
+#viz-body {
 	height: 1fr;
+}
+
+#viz-a, #viz-b {
+	width: 1fr;
+	height: 100%;
 	border: round #2a2f3a;
 	border-title-color: #a5b4fc;
 	border-title-style: bold;
 	background: #0f1117;
-	padding: 0 2;
+	padding: 0 1;
 }
 
-#viz-status {
-	height: 1;
-	padding: 0 2;
+#viz-now {
+	width: 34;
+	height: 100%;
+	border: round #2a2f3a;
+	border-title-color: #a5b4fc;
+	border-title-style: bold;
+	background: #151821;
+	padding: 1 2;
 }
 
 #viz-hints {
