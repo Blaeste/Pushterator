@@ -42,8 +42,9 @@ completes.
   <img src="docs/images/run.png" alt="A run: the tests by suite, the strategies, --bench, the benchmarks and their levels" width="760">
 </p>
 
-During the run, the checks and the failures show as they come, with a bar of the tests and the benchmarks
-drawn run after run. Then the whole report. `r` runs again, `v` opens the visualizer, Esc chooses another
+During the run, the checks and the failures show as they come. On the side, each suite fills up with a cell
+a test, green or red, and the benchmarks are drawn run after run, a bar each in the color of its level.
+Then the whole report. `r` runs again, `v` opens the visualizer, Esc chooses another
 folder.
 
 Your project is never touched: Pushterator copies it (without the `.o`, `.a` and programs), and builds and
@@ -125,8 +126,12 @@ The exit code is `0` when everything passes, `1` when something fails, `2` for a
 `--json` and `--stream` follow the contract of
 [libfterator](https://github.com/Blaeste/Libfterator), so that 42pal can run Pushterator from its Testers
 menu. The JSON has `"format": 1`, the checks of the project in `conformity`, each run in `tests` (with
-`ops` and `level` when there are some), the benchmarks in `bench` and in `notes`, and `error` when the
-tests could not run. `--stream` gives `start`, `step` (`subject`, then `tests`), `check`, `plan`, `phase`,
+`ops` and `level` when there are some), the benchmarks in `bench`, and `error` when the tests could not
+run. `suites` gives each suite its name in the language chosen and its row in the panel; a row of
+benchmarks has its levels too (`{"key": "bench_100", "name": "100 numbers", "group": "Benchmarks",
+"levels": [{"key": "excellent", "name": "excellent", "under": 700}, …], "unit": "operations", "short":
+"100"}`), so that 42pal shows the same names, the same panel and the same benchmarks. `--stream` gives
+`start`, `step` (`subject`, then `tests`), `check`, `plan` (the number of runs and the suites), `phase`,
 `test` and `error`.
 
 ## For contributors

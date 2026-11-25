@@ -9,30 +9,11 @@ from pathlib import Path
 from rich.panel import Panel
 from rich.text import Text
 
-from pswap import scale
 from pswap.i18n import N_, t
+from pswap.names import suite_name
 
 # The style of each status; any other one (FAIL, CRASH, LEAK...) is a failure.
 STYLES = {"OK": "green", "PASS": "green", "KO": "red", "WARN": "yellow", "SKIP": "dim", "INFO": "cyan"}
-
-# The name of each suite of tests, in the report.
-SUITES = {
-	"errors": N_("errors"),
-	"sorted": N_("already sorted"),
-	"size_2": N_("2 numbers"),
-	"size_3": N_("3 numbers"),
-	"size_4": N_("4 numbers"),
-	"size_5": N_("5 numbers"),
-	"random": N_("random sizes"),
-	"strategy_simple": "--simple",
-	"strategy_medium": "--medium",
-	"strategy_complex": "--complex",
-	"strategy_adaptive": "--adaptive",
-	"complexity": N_("complexity of the strategies"),
-	"bench_mode": "--bench",
-	"checker": N_("checker (bonus)"),
-	"leaks": N_("leaks (valgrind)"),
-}
 
 # What the tests are doing, in the counter.
 PHASES = {
@@ -79,20 +60,8 @@ def score(passed, total):
 def details(text, indent=12, lines=4):
 	return [Text(" " * indent + line, style="dim") for line in text.splitlines()[:lines]]
 
-# The levels of the benchmarks, to be translated where they are shown.
-LEVEL_NAMES = (N_("excellent"), N_("good"), N_("pass"))
-
-# The color of each level of the benchmarks, and of not validated (None).
+# The color of each level of the benchmarks, and of not validated (None), in the visualizer.
 LEVEL_STYLES = {"excellent": "bold green", "good": "bold #a3e635", "pass": "bold yellow", None: "bold red"}
-
-def level_text(level):
-	return Text(t(level) if level else t("not validated"), style=LEVEL_STYLES[level])
-
-def level_bar(size, count, width=12):
-	"""A bar that fills up to the limit of pass: the fewer operations, the shorter."""
-	limit = scale.needed(size, "pass")
-	filled = min(width, round(width * count / limit))
-	return Text("━" * filled, style=LEVEL_STYLES[scale.level(size, count)]).append("─" * (width - filled), style="dim")
 
 # The suites of the benchmarks (bench_mode is the report of --bench, another suite).
 BENCHMARKS = ("bench_100", "bench_500")
@@ -128,34 +97,130 @@ def result_line(result):
 	line.append(result.name.split("/", 1)[-1])
 	return [line] + details(result.detail, lines=3)
 
-def bench_lines(report):
-	"""Each benchmark: its level and its numbers, then a bar and the next level to reach."""
-	lines = []
-	for size, bench in report.bench.items():
-		line = Text(f"  {t('{size} numbers', size=size):14}")
-		level = level_text(bench.level)
-		line.append_text(level)
-		line.append(" " * max(1, 11 - len(level.plain)))
-		line.append(t("best {best} · average {average} · worst {worst}", best=bench.best, average=bench.average,
-			worst=bench.worst))
-		lines.append(line)
-		target = Text(" " * 16)
-		target.append_text(level_bar(size, bench.worst))
-		better = scale.ORDER[:scale.ORDER.index(bench.level)] if bench.level else scale.ORDER
-		if better:
-			target.append(" " + t("{level} under {count} operations", level=t(better[-1]),
-				count=scale.needed(size, better[-1])), style="dim")
-		lines.append(target)
-	for result in report.results:
-		if result.suite in BENCHMARKS and result.bad and result.ops is None:
-			lines += result_line(result)
+# The colors of the cells of the panel, and of the levels of the benchmarks (the best first).
+CELL_GOOD, CELL_BAD, CELL_WAITING = "#4ade80", "#f87171", "#2a2f3a"
+LEVEL_COLORS = ("#4ade80", "#a3e635", "#fbbf24")
+BARS = "▁▂▃▄▅▆▇█"
+
+def row_level(row, count):
+	"""The level of `count` in a row of benchmarks: the best one it is under, or None (not validated)."""
+	return next((level for level in row["levels"] if count < level["under"]), None)
+
+def level_color(row, level):
+	if level is None:
+		return CELL_BAD
+	index = [other["key"] for other in row["levels"]].index(level["key"])
+	return LEVEL_COLORS[min(index, len(LEVEL_COLORS) - 1)]
+
+def _cells(text, row, results, width, label_room):
+	"""A row of cells: its label, a cell a test (green, red, or waiting), its score."""
+	label = row["label"] if len(row["label"]) <= label_room else row["label"][:label_room - 1] + "…"
+	text.append("\n " + label.ljust(label_room) + " ", style="#d1d5db")
+	passed = [result[0] for result in results]
+	tests = max(row["tests"], len(passed), 1)
+	cells = min(tests, max(4, width - label_room - 10))
+	for cell in range(cells):
+		part = passed[cell * tests // cells:(cell + 1) * tests // cells]
+		covered = (cell + 1) * tests // cells - cell * tests // cells
+		if False in part:
+			style = CELL_BAD
+		elif part and len(part) == covered:
+			style = CELL_GOOD
+		else:
+			style = CELL_WAITING
+		text.append("■", style=style)
+	if passed:
+		bad = passed.count(False)
+		finished = len(passed) >= row["tests"]
+		text.append(f" {len(passed) - bad}/{len(passed)}", style=CELL_BAD if bad else CELL_GOOD if finished else "#9ca3af")
+
+def _bars(text, row, results, width):
+	"""A row of benchmarks: its label and the level of its worst run, a bar a run, the counts, the levels."""
+	counts = [ops for _, ops in results if ops is not None]
+	limits = " · ".join(f"{level['name']} <{level['under']}" for level in row["levels"])
+	text.append("\n " + row["label"], style="bold")
+	if not counts:
+		text.append("\n " + t("waiting…"), style="dim")
+		text.append("\n " + limits, style="#4b5563")
+		return
+	level = row_level(row, max(counts))
+	text.append("   " + (level["name"] if level else t("not validated")), style=f"bold {level_color(row, level)}")
+	limit = row["levels"][-1]["under"]
+	text.append("\n ")
+	for count in counts[-(width - 2):]:
+		text.append(BARS[min(len(BARS) - 1, count * len(BARS) // limit)], style=level_color(row, row_level(row, count)))
+	text.append("\n " + t("best {best} · average {average} · worst {worst}", best=min(counts),
+		average=round(sum(counts) / len(counts)), worst=max(counts)), style="#9ca3af")
+	text.append("\n " + limits, style="#4b5563")
+
+def suites_panel(rows, done, width=44, label_width=22):
+	"""The panel of the suites: groups of rows, drawn as they come.
+
+	rows: names.suite_rows (or the "suites" of the JSON); done: {suite:
+	[(passed, operations), ...]}. A row of cells has a cell a test: green
+	when it passed, red when it failed, dim while waiting; with more tests
+	than room, a cell stands for several (red when one failed). A row of
+	benchmarks has a bar a run, as high as its operations, in the color of
+	its level. 42pal draws the same from the JSON.
+	"""
+	text, group = Text(), None
+	for row in rows:
+		first = row["group"] != group
+		if first:
+			group = row["group"]
+			if text:
+				text.append("\n\n")
+			text.append(group, style="bold")
+			label_room = min(label_width, max(len(other["label"]) for other in rows if other["group"] == group))
+		results = done.get(row["key"], [])
+		if row.get("levels"):
+			if not first:
+				text.append("\n")
+			_bars(text, row, results, width)
+		else:
+			_cells(text, row, results, width, label_room)
+	return text
+
+def bars_lines(rows, results):
+	"""The benchmarks in the report: each row, its level and its counts, a bar to the lowest level and the next one."""
+	lines, group = [], None
+	for row in rows:
+		if not row.get("levels"):
+			continue
+		if row["group"] != group:
+			group = row["group"]
+			lines.append(Text("\n" + group, style="bold"))
+		runs = [result for result in results if result.suite == row["key"]]
+		counts = [result.ops for result in runs if result.ops is not None]
+		if counts:
+			worst = max(counts)
+			level = row_level(row, worst)
+			line = Text(f"  {row['label']:14}")
+			name = Text(level["name"] if level else t("not validated"), style=f"bold {level_color(row, level)}")
+			line.append_text(name)
+			line.append(" " * max(1, 11 - len(name.plain)))
+			line.append(t("best {best} · average {average} · worst {worst}", best=min(counts),
+				average=round(sum(counts) / len(counts)), worst=worst))
+			lines.append(line)
+			target = Text(" " * 16)
+			filled = min(12, round(12 * worst / row["levels"][-1]["under"]))
+			target.append("━" * filled, style=level_color(row, level))
+			target.append("─" * (12 - filled), style="dim")
+			better = row["levels"][:row["levels"].index(level)] if level else row["levels"]
+			if better:
+				target.append(" " + t("{level} under {count} {unit}", level=better[-1]["name"], count=better[-1]["under"],
+					unit=row.get("unit", "")).rstrip(), style="dim")
+			lines.append(target)
+		for result in runs:
+			if result.bad and result.ops is None:
+				lines += result_line(result)
 	return lines
 
 def suite_lines(suite, results):
 	"""A suite: its score, then its failures and its warnings; one line when they all fail the same way."""
 	counted = [result for result in results if result.status != "INFO"]
 	bad = [result for result in counted if result.bad]
-	line = leader(t(SUITES.get(suite, suite)))
+	line = leader(suite_name(suite))
 	if not counted:
 		line.append(" " + t("not measured"), style="dim")
 		return [line] + details(results[0].detail, indent=4, lines=1)
@@ -182,7 +247,7 @@ def report_lines(report, name="pushterator"):
 	lines = [head]
 	if report.checks:
 		passed, counted = report.conformity_score
-		section = Text("\n" + t("The project"), style="bold")
+		section = Text("\n" + t("The subject"), style="bold")
 		section.append_text(score(passed, counted))
 		lines.append(section)
 		lines += check_lines(report.checks)
@@ -199,9 +264,7 @@ def report_lines(report, name="pushterator"):
 		lines.append(section)
 		for suite, results in grouped:
 			lines += suite_lines(suite, results)
-	if report.bench:
-		lines.append(Text("\n" + t("Benchmarks"), style="bold"))
-		lines += bench_lines(report)
+	lines += bars_lines(report.suites, report.results)
 	info = [result for result in report.results if result.suite == "info"]
 	if info:
 		lines.append(Text("\n" + t("Undefined cases, not counted"), style="bold"))
@@ -215,14 +278,18 @@ def report_lines(report, name="pushterator"):
 	return lines
 
 def verdict(report):
-	"""✓ OK or ✗ KO, with the scores."""
+	"""✓ OK or ✗ KO, with the scores, and the level of each benchmark."""
 	text = Text("✓ OK" if report.passed else "✗ KO", style="bold green" if report.passed else "bold red")
 	scores = []
 	if report.checks:
-		scores.append(t("project {passed}/{total}", passed=report.conformity_score[0], total=report.conformity_score[1]))
+		scores.append(t("subject {passed}/{total}", passed=report.conformity_score[0], total=report.conformity_score[1]))
 	if report.results:
 		scores.append(t("tests {passed}/{total}", passed=report.test_score[0], total=report.test_score[1]))
-	scores += [f"{size}: {t(bench.level) if bench.level else t('not validated')}" for size, bench in report.bench.items()]
+	for row in report.suites:
+		counts = [result.ops for result in report.results if result.suite == row["key"] and result.ops is not None]
+		if row.get("levels") and counts:
+			level = row_level(row, max(counts))
+			scores.append(f"{row['short']}: {level['name'] if level else t('not validated')}")
 	if scores:
 		text.append("  " + " · ".join(scores))
 	return text
@@ -253,7 +320,7 @@ class Progress:
 
 	def text(self, name="pushterator"):
 		if self.step == "subject":
-			return t("{name} · the project: {count} checks", name=name, count=self.checks)
+			return t("{name} · the subject: {count} checks", name=name, count=self.checks)
 		if self.step == "tests":
 			filled = round(24 * self.done / self.total) if self.total else 0
 			bar = "━" * filled + "─" * (24 - filled)

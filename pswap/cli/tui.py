@@ -21,13 +21,13 @@ from textual.widgets.option_list import Option
 
 import random
 
-from pswap import scale
 from pswap.cases import build_cases
 from pswap.cli import display
 from pswap.cli.display import Progress, report_lines, short_path
 from pswap.engine import test_project
 from pswap.find import iter_projects, last_project, looks_like_project, remember_project
 from pswap.i18n import N_, t
+from pswap.names import suite_name
 
 LETTERS = [
 	"██╗  ██╗██████╗ ██████╗  █████╗ ██╗     ",
@@ -270,49 +270,32 @@ class HomeScreen(Screen):
 			return
 		self.app.start_run(path)
 
-# The color of each level of the benchmarks, and of not validated (None).
-LEVEL_COLORS = {"excellent": "#4ade80", "good": "#a3e635", "pass": "#fbbf24", None: "#f87171"}
-BARS = "▁▂▃▄▅▆▇█"
+class SuitesPanel(Static):
+	"""Each suite as its tests come: a cell a test, green or red; the benchmarks a bar a run (display.suites_panel).
 
-class BenchPanel(Static):
-	"""The runs of the benchmarks as they come: a bar each, as high as its operations, colored by its level."""
+	Its rows come with the plan of the run: the tests, then the benchmarks.
+	"""
 
 	def on_mount(self):
-		self.counts = {size: [] for size in scale.LEVELS}
-		self.border_title = f" {t('Benchmarks')} "
+		self.border_title = f" {t('The tests')} "
+		self.reset()
+
+	def reset(self, rows=()):
+		self.rows = list(rows)
+		self.done = {}
 		self.paint()
 
-	def reset(self):
-		self.counts = {size: [] for size in scale.LEVELS}
+	def plan(self, rows):
+		self.rows = list(rows)
 		self.paint()
 
-	def add(self, size, count):
-		self.counts[size].append(count)
-		self.paint()
+	def add(self, name, status, ops=None, paint=True):
+		self.done.setdefault(name.split("/", 1)[0], []).append((status in ("PASS", "INFO", "WARN"), ops))
+		if paint:
+			self.paint()
 
 	def paint(self):
-		text = Text()
-		for size, counts in self.counts.items():
-			if text:
-				text.append("\n\n")
-			text.append(t("{size} numbers", size=size), style="bold")
-			limits = " · ".join(f"{t(name)} <{limit}" for limit, name in scale.LEVELS[size])
-			if not counts:
-				text.append("\n" + t("waiting…"), style="dim")
-				text.append("\n" + limits, style="#4b5563")
-				continue
-			worst = max(counts)
-			level = scale.level(size, worst)
-			text.append("   " + (t(level) if level else t("not validated")), style=f"bold {LEVEL_COLORS[level]}")
-			limit = scale.needed(size, "pass")
-			text.append("\n")
-			for count in counts[-30:]:
-				bar = min(len(BARS) - 1, count * len(BARS) // limit)
-				text.append(BARS[bar], style=LEVEL_COLORS[scale.level(size, count)])
-			text.append("\n" + t("best {best} · average {average} · worst {worst}", best=min(counts),
-				average=round(sum(counts) / len(counts)), worst=worst), style="#9ca3af")
-			text.append("\n" + limits, style="#4b5563")
-		self.update(text)
+		self.update(display.suites_panel(self.rows, self.done))
 
 class RunScreen(Screen):
 	"""A run: the project and the tests as they come, the benchmarks drawn, then the report.
@@ -341,12 +324,14 @@ class RunScreen(Screen):
 		self.shown_at = 0.0
 		self.live_group = None
 		self.live_failures = False
+		# The passing tests not shown yet: they come a few at a time.
+		self.pending = []
 
 	def compose(self) -> ComposeResult:
 		yield Static(id="header")
 		with Container(id="body"):
 			yield RichLog(id="log", wrap=True, min_width=0, markup=False, highlight=False)
-			yield BenchPanel(id="bench")
+			yield SuitesPanel(id="bench")
 		yield Static(id="activity")
 		yield Static(hints([("r", N_("run again")), ("v", N_("visualize")), ("esc", N_("another folder")),
 			("ctrl+q", N_("quit"))]), id="run-hints")
@@ -373,7 +358,7 @@ class RunScreen(Screen):
 		self.live_failures = False
 		self.refresh_header()
 		self.query_one("#log", RichLog).clear()
-		self.query_one(BenchPanel).reset()
+		self.query_one(SuitesPanel).reset()
 		activity = self.query_one("#activity", Static)
 		activity.set_class(True, "-busy")
 		activity.update("⠿ " + self.progress.text())
@@ -385,23 +370,30 @@ class RunScreen(Screen):
 		self.app.call_from_thread(self.show_report, report)
 
 	def event_from_thread(self, kind, data):
-		"""From the thread of the run: what shows a line at once, the counter now and then."""
+		"""From the thread of the run: what shows a line (or a bar) at once; the passing tests a few at a time."""
 		now = time.monotonic()
-		shows = kind in ("step", "phase", "check", "plan", "error") or (kind == "test"
-			and (data["status"] not in ("PASS", "INFO") or data["name"].split("/")[0] in display.BENCHMARKS))
-		if kind == "test" and not shows and now - self.shown_at < self.PROGRESS_EVERY:
-			self.progress.update(kind, data)
+		shows = kind != "test" or (data["status"] not in ("PASS", "INFO", "WARN")
+			or data["name"].split("/")[0] in display.BENCHMARKS)
+		self.pending.append((kind, data))
+		if not shows and now - self.shown_at < self.PROGRESS_EVERY:
 			return
+		events, self.pending = self.pending, []
 		self.shown_at = now
-		self.app.call_from_thread(self.show_event, kind, data)
+		self.app.call_from_thread(self.show_events, events)
+
+	def show_events(self, events):
+		for kind, data in events:
+			self.show_event(kind, data)
 
 	def show_event(self, kind, data):
 		self.progress.update(kind, data)
 		self.query_one("#activity", Static).update("⠿ " + self.progress.text())
 		log = self.query_one("#log", RichLog)
-		if kind == "check":
+		if kind == "plan":
+			self.query_one(SuitesPanel).plan(data.get("suites") or [])
+		elif kind == "check":
 			if self.live_group is None:
-				log.write(Text(t("The project"), style="bold"))
+				log.write(Text(t("The subject"), style="bold"))
 			if data["group"] != self.live_group:
 				self.live_group = data["group"]
 				log.write(Text("  " + data["group"], style="bold"))
@@ -413,21 +405,23 @@ class RunScreen(Screen):
 				for detail in display.details(data["detail"], indent=14, lines=2):
 					log.write(detail)
 		elif kind == "test":
-			suite = data["name"].split("/", 1)[0]
-			if suite in display.BENCHMARKS and data.get("ops") is not None:
-				self.query_one(BenchPanel).add(int(suite.split("_")[1]), data["ops"])
-			if data["status"] not in ("PASS", "INFO"):
+			suite, _, short = data["name"].partition("/")
+			self.query_one(SuitesPanel).add(data["name"], data["status"], data.get("ops"))
+			if data["status"] not in ("PASS", "INFO", "WARN"):
 				if not self.live_failures:
 					self.live_failures = True
 					log.write(Text("\n" + t("Failed so far"), style="bold"))
 				line = Text("    ")
 				line.append_text(display.status(data["status"]))
-				line.append(data["name"])
+				line.append(f"{suite_name(suite)} · {short}" if short else data["name"])
 				log.write(line)
 				for detail in display.details(data["detail"], lines=1):
 					log.write(detail)
 
 	def show_report(self, report):
+		if self.pending:
+			events, self.pending = self.pending, []
+			self.show_events(events)
 		self.report = report
 		self.busy = False
 		self.query_one("#activity", Static).set_class(False, "-busy")
@@ -437,8 +431,10 @@ class RunScreen(Screen):
 			log.write(line)
 		# Once written: the report opens at its top (the verdict is in the header).
 		self.call_after_refresh(log.scroll_home, animate=False)
-		panel = self.query_one(BenchPanel)
-		panel.counts = {size: list(bench.counts) for size, bench in report.bench.items()} or panel.counts
+		panel = self.query_one(SuitesPanel)
+		panel.reset(report.suites or panel.rows)
+		for result in report.results:
+			panel.add(result.name, result.status, result.ops, paint=False)
 		panel.paint()
 		self.refresh_header()
 

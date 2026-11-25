@@ -120,7 +120,17 @@ class TestTheJson(EngineTestCase):
 		self.assertEqual({"name", "status", "detail", "ms", "ops"} - set(test), set())
 		self.assertEqual(data["bench"]["100"]["runs"], 1)
 		# 42pal shows the notes: the benchmarks are in them.
-		self.assertTrue(any("100 numbers" in note for note in data["notes"]))
+		# The benchmarks are drawn from the suites (a row with its levels), no longer said in the notes.
+		self.assertEqual(data["notes"], [])
+		bench = next(row for row in data["suites"] if row["key"] == "bench_100")
+		self.assertEqual((bench["name"], bench["group"], bench["short"], bench["unit"]),
+			("100 numbers", "Benchmarks", "100", "operations"))
+		self.assertEqual(bench["levels"][0], {"key": "excellent", "name": "excellent", "under": 700})
+		errors = next(row for row in data["suites"] if row["key"] == "errors")
+		self.assertEqual((errors["name"], errors["group"]), ("errors", "Suites"))
+		# The benchmarks last, after --bench.
+		self.assertEqual([row["key"] for row in data["suites"]][-2:], ["bench_100", "bench_500"])
+		self.assertNotIn("levels", errors)
 
 class TestTheCommandLine(EngineTestCase):
 
@@ -165,7 +175,7 @@ class TestTheLanguage(EngineTestCase):
 		project = make_fake_project(self.folder)
 		done = subprocess.run([str(LAUNCHER), str(project), "--plain", "--no-valgrind", "--only", "errors", "--lang", "fr",
 			"--no-color"], capture_output=True, text=True, timeout=300)
-		self.assertIn("Le projet", done.stdout)
+		self.assertIn("Le sujet", done.stdout)
 		self.assertIn("erreurs", done.stdout)
 		self.assertIn("make compile push_swap", done.stdout)
 

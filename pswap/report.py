@@ -1,9 +1,10 @@
 """The results for other tools (42pal): the JSON of --json (format 1, like libfterator) and --stream.
 
 The JSON is written even when nothing could run. Its fields are those of
-libfterator, plus the operations and the level of each test, and the
-benchmarks ("bench"); the benchmarks are in the notes too, which 42pal
-shows.
+libfterator, plus the operations and the level of each test, the
+benchmarks ("bench"), and "suites": the name of each suite and the rows of
+the panel (names.suite_rows), so that 42pal shows them like Pushterator
+does, the benchmarks drawn as bars.
 """
 
 import json
@@ -11,14 +12,8 @@ from pathlib import Path
 
 from pswap import __version__
 from pswap.engine import check_dict, test_dict
-from pswap.i18n import t
 
 JSON_FORMAT = 1
-
-def bench_notes(report):
-	return [t("{size} numbers: best {best}, average {average}, worst {worst} operations: {level}",
-		size=bench.size, best=bench.best, average=bench.average, worst=bench.worst,
-		level=t(bench.level) if bench.level else t("not validated")) for bench in report.bench.values()]
 
 def to_dict(report, lang="en"):
 	error = {"title": report.error[0], "detail": report.error[1]} if report.error else None
@@ -30,11 +25,13 @@ def to_dict(report, lang="en"):
 		"seed": report.seed,
 		"log": None,
 		"error": error,
-		"notes": bench_notes(report),
+		# The benchmarks are in "bench" and drawn from "suites": the notes would say them twice.
+		"notes": [],
 		"conformity": [check_dict(check) for check in report.checks],
 		"tests": [test_dict(result) for result in report.results],
 		"bench": {str(size): {"runs": bench.runs, "best": bench.best, "average": bench.average, "worst": bench.worst,
 			"level": bench.level, "counts": bench.counts} for size, bench in report.bench.items()},
+		"suites": report.suites,
 	}
 
 def to_json(report, path, lang="en"):

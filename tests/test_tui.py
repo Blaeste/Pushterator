@@ -140,7 +140,8 @@ class TestLive(TuiTestCase):
 			on_event("step", {"step": "subject"})
 			on_event("check", {"key": "make.relink", "group": "Makefile", "label": "No relink", "status": "KO",
 				"detail": "a second make builds again"})
-			on_event("plan", {"tests": 4})
+			from pswap.names import suite_rows
+			on_event("plan", {"tests": 4, "suites": suite_rows([("size_3", 3), ("bench_100", 1)])})
 			on_event("step", {"step": "tests"})
 			on_event("phase", {"phase": "small"})
 			on_event("test", {"name": "size_3/3_2_1", "status": "FAIL", "detail": "4 operations: 3 at most", "ms": 1})
@@ -160,13 +161,39 @@ class TestLive(TuiTestCase):
 			text = log_text(screen)
 			self.assertIn("No relink", text)
 			self.assertIn("4 operations: 3 at most", text)
-			self.assertIn("650", rendered(screen.query_one("#bench")))
+			panel = rendered(screen.query_one("#bench"))
+			self.assertIn("worst 650", panel)
+			self.assertIn("3 numbers", panel)
+			# The failure live with the name of its suite, like 42pal shows it.
+			self.assertIn("3 numbers · 3_2_1", text)
 			self.assertTrue(screen.busy)
 			release.set()
 			await self.wait_report(pilot)
 
 if __name__ == "__main__":
 	unittest.main()
+
+class TestThePanel(unittest.TestCase):
+	"""The panel of the suites: a cell a test, a bar a run of the benchmarks; 42pal draws the same from the JSON."""
+
+	def test_cells_and_bars(self):
+		from pswap.cli.display import suites_panel
+		from pswap.names import suite_rows
+		rows = suite_rows([("size_3", 3), ("bench_100", 3)])
+		text = suites_panel(rows, {"size_3": [(True, 2), (False, 9)], "bench_100": [(True, 650), (True, 1800)]})
+		lines = text.plain.splitlines()
+		self.assertEqual(lines[:2], ["Suites", " 3 numbers ■■■ 1/2"])
+		self.assertIn(" 100 numbers   pass", lines)
+		self.assertIn(" best 650 · average 1225 · worst 1800", lines)
+		self.assertIn(" excellent <700 · good <1500 · pass <2000", lines)
+		# Two bars: 650 is excellent (green), 1800 only passes (yellow).
+		bars = [str(span.style) for span in text.spans if text.plain[span.start:span.end] in ("▃", "█")]
+		self.assertEqual(bars, ["#4ade80", "#fbbf24"])
+
+	def test_a_benchmark_waiting(self):
+		from pswap.cli.display import suites_panel
+		from pswap.names import suite_rows
+		self.assertIn("waiting…", suites_panel(suite_rows([("bench_500", 10)]), {}).plain)
 
 class TestTheDisclaimer(TuiTestCase):
 	"""The home screen and the report say it is a helper tool: it does not cover every test of the evaluation."""

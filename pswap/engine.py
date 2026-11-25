@@ -2,8 +2,9 @@
 
 test_project gives a Report. on_event(kind, data), when given, is called
 as things happen, with the events of --stream: start, step (subject: the
-project; tests), check, plan (the number of runs to come), phase (errors,
-sorted... : what the tests are doing), test, error.
+project; tests), check, plan (the number of runs to come and the rows of
+the panel), phase (errors, sorted... : what the tests are doing), test,
+error.
 """
 
 import shutil
@@ -13,8 +14,9 @@ from pathlib import Path
 from pswap import __version__, scale
 from pswap.cases import BENCH_SIZES, build_cases
 from pswap.i18n import language, t
+from pswap.names import suite_rows
 from pswap.project import Workspace, check_project
-from pswap.suite import Result, planned, run_suite
+from pswap.suite import Result, plan, planned, run_suite
 
 @dataclass
 class Bench:
@@ -38,6 +40,8 @@ class Report:
 	seed: int = 42
 	# The copy where push_swap was built, kept for the visualizer (keep=True).
 	workspace: object = None
+	# The rows of the panel: a row a suite (names.suite_rows).
+	suites: list = field(default_factory=list)
 
 	@property
 	def conformity_score(self):
@@ -68,6 +72,10 @@ def count_runs(checker, valgrind, runs, steps):
 	"""How many results the tests will give."""
 	return planned(build_cases(runs=runs), steps, checker, valgrind)
 
+def plan_dict(suites):
+	"""The plan event: the number of tests to come, and the rows of the panel."""
+	return {"tests": sum(count for _, count in suites), "suites": suite_rows(suites)}
+
 def test_project(source, seed=42, runs=10, timeout=10, valgrind="valgrind", norminette="norminette", steps=None,
 		on_event=None, keep=False):
 	"""Test the push_swap of the folder `source`."""
@@ -88,7 +96,9 @@ def test_project(source, seed=42, runs=10, timeout=10, valgrind="valgrind", norm
 			build = next((check for check in project.checks if check.key == "make.build"), None)
 			return _fail(report, emit, t("make does not build push_swap: the tests cannot run."),
 				build.detail if build else "")
-		emit("plan", {"tests": count_runs(project.checker, valgrind, runs, steps)})
+		suites = plan(build_cases(seed, runs), steps, project.checker, valgrind)
+		report.suites = suite_rows(suites)
+		emit("plan", plan_dict(suites))
 		emit("step", {"step": "tests"})
 		for event in run_suite(project.push_swap, project.checker, valgrind, seed=seed, runs=runs, timeout=timeout,
 				steps=steps):

@@ -58,11 +58,26 @@ def steps_to_run(steps, checker, valgrind):
 		and (step != "checker" or checker is not None)
 		and (step != "complexity" or steps is None or "strategies" in steps)]
 
+def plan(cases, steps, checker, valgrind):
+	"""[(suite, results)] the steps will give, in order."""
+	programs = {"push_swap": True, "checker": checker is not None}
+	found = []
+	for step in steps_to_run(steps, checker, valgrind):
+		if step == "complexity":
+			found.append(("complexity", len(STRATEGIES)))
+			continue
+		for case in cases[step]:
+			if programs[case.program]:
+				suite = case.name.split("/", 1)[0]
+				if found and found[-1][0] == suite:
+					found[-1] = (suite, found[-1][1] + 1)
+				else:
+					found.append((suite, 1))
+	return found
+
 def planned(cases, steps, checker, valgrind):
 	"""How many results the steps will give."""
-	programs = {"push_swap": True, "checker": checker is not None}
-	return sum(len(STRATEGIES) if step == "complexity" else
-		sum(1 for case in cases[step] if programs[case.program]) for step in steps_to_run(steps, checker, valgrind))
+	return sum(count for _, count in plan(cases, steps, checker, valgrind))
 
 def run_suite(program, checker=None, valgrind=None, seed=42, runs=10, timeout=10, steps=None, workers=None):
 	"""Run `program` (push_swap) and `checker` on the cases of `steps` (all of them by default).
