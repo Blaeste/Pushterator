@@ -87,7 +87,7 @@ class TestTheRun(TuiTestCase):
 			text = log_text(run)
 			self.assertIn("Benchmarks", text)
 			self.assertIn("make builds push_swap", text)
-			self.assertIn("✗ KO", rendered(run.query_one("#header")))
+			self.assertIn("100: good", rendered(run.query_one("#header")))
 			self.assertIn("100", rendered(run.query_one("#bench")))
 
 	@screen_test

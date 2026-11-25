@@ -11,20 +11,20 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from pswap import __version__, scale
-from pswap.cases import BENCH_SIZES, STEPS, build_cases
+from pswap.cases import BENCH_SIZES, build_cases
 from pswap.i18n import language, t
 from pswap.project import Workspace, check_project
-from pswap.suite import Result, run_suite
+from pswap.suite import Result, planned, run_suite
 
 @dataclass
 class Bench:
-	"""The runs of a benchmark: the best, the average and the worst, and the points of the worst."""
+	"""The runs of a benchmark: the best, the average and the worst, and the level of the worst (None: not validated)."""
 	size: int
 	runs: int
 	best: int
 	average: int
 	worst: int
-	points: int
+	level: str
 	counts: list
 
 @dataclass
@@ -61,15 +61,12 @@ def summarize_bench(results):
 		counts = [result.ops for result in results if result.suite == f"bench_{size}" and result.ops is not None]
 		if counts:
 			bench[size] = Bench(size, len(counts), min(counts), round(sum(counts) / len(counts)), max(counts),
-				scale.points(size, max(counts)), counts)
+				scale.level(size, max(counts)), counts)
 	return bench
 
 def count_runs(checker, valgrind, runs, steps):
-	"""How many runs the tests will make."""
-	cases = build_cases(runs=runs)
-	programs = {"push_swap": True, "checker": checker is not None}
-	return sum(1 for step in STEPS if (steps is None or step in steps) and (step != "leaks" or valgrind)
-		for case in cases[step] if programs[case.program])
+	"""How many results the tests will give."""
+	return planned(build_cases(runs=runs), steps, checker, valgrind)
 
 def test_project(source, seed=42, runs=10, timeout=10, valgrind="valgrind", norminette="norminette", steps=None,
 		on_event=None, keep=False):
@@ -121,6 +118,6 @@ def test_dict(result):
 	data = {"name": result.name, "status": result.status, "detail": result.detail, "ms": result.ms}
 	if result.ops is not None:
 		data["ops"] = result.ops
-	if result.points is not None:
-		data["points"] = result.points
+	if result.level is not None:
+		data["level"] = result.level
 	return data

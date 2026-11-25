@@ -47,6 +47,18 @@ Chaque étape en TDD, puis les tests utilisateur.
 10. **Le visualiseur** : les piles a et b qui bougent, vitesse, pause, pas à pas. *Vérif* : tests pilot.
 11. **Français, README**. 12. **Dans 42pal** : l'entrée du registre, après le premier push.
 
+## Nouveau sujet (version 1.2, 2026-11-25)
+
+L'utilisateur a donné le nouveau sujet (`en.subject.pdf`, à la racine, ignoré par git : aucun sujet dans le dépôt). Ce qui change :
+
+- **Barème** : plus de points. 100 nombres : < 2000 pour valider, < 1500 « good », < 700 « excellent » ; 500 : < 12000, < 8000, < 5500. Plus de plafond pour 3 ou 5 nombres (l'exemple du sujet fait 13 coups pour 5).
+- **Quatre stratégies** : `--simple` O(n²), `--medium` O(n√n), `--complex` O(n log n), `--adaptive` (par défaut, selon le désordre : O(n²) sous 0,2, O(n√n) jusqu'à 0,5, O(n log n) au-delà). Chacune trie toute entrée valide ; la classe annoncée doit tenir en nombre de coups.
+- **Désordre** : la part des paires inversées, avant tout coup.
+- **`--bench`** : sur la sortie d'erreur, après le tri : le désordre (% à deux décimales), la stratégie et sa classe, le total des coups, le nombre de chaque opération ; rien sur la sortie d'erreur sans ce flag.
+- **Projet** : pas de variable globale ; fonctions externes `read write malloc free exit` ; README imposé (première ligne en italique avec les logins, Description, Instructions, Resources avec l'usage de l'IA, explication des algorithmes et des seuils de l'adaptatif) ; projet à deux.
+
+Pushterator suit : barème à trois niveaux, petits cas sans plafond, une étape des stratégies (chaque flag sur toutes les formes d'entrée), une sonde de complexité (la croissance des coups entre 100 et 500 nombres, par stratégie : avertissement si elle dépasse la classe), une étape `--bench` (chaque valeur comparée à celle de Pushterator), rien sur la sortie d'erreur sans `--bench`, et les contrôles du README, des globales et des fonctions externes. Le visualiseur est refait : les piles en colonnes de barres horizontales, l'opération en cours, les compteurs par opération, le désordre en direct, et le choix de la stratégie (1 à 4) pour les comparer.
+
 ## Risques
 
 - **Le barème** peut changer avec le sujet : les seuils sont à un seul endroit.

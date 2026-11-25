@@ -269,20 +269,20 @@ class HomeScreen(Screen):
 			return
 		self.app.start_run(path)
 
-# The color of the points of a benchmark run, 0 to 5.
-POINT_COLORS = ["#f87171", "#fb923c", "#fbbf24", "#facc15", "#a3e635", "#4ade80"]
+# The color of each level of the benchmarks, and of not validated (None).
+LEVEL_COLORS = {"excellent": "#4ade80", "good": "#a3e635", "pass": "#fbbf24", None: "#f87171"}
 BARS = "▁▂▃▄▅▆▇█"
 
 class BenchPanel(Static):
-	"""The runs of the benchmarks as they come: a bar each, colored by its points, and the summary."""
+	"""The runs of the benchmarks as they come: a bar each, as high as its operations, colored by its level."""
 
 	def on_mount(self):
-		self.counts = {size: [] for size in scale.SCALE}
+		self.counts = {size: [] for size in scale.LEVELS}
 		self.border_title = f" {t('Benchmarks')} "
 		self.paint()
 
 	def reset(self):
-		self.counts = {size: [] for size in scale.SCALE}
+		self.counts = {size: [] for size in scale.LEVELS}
 		self.paint()
 
 	def add(self, size, count):
@@ -295,19 +295,22 @@ class BenchPanel(Static):
 			if text:
 				text.append("\n\n")
 			text.append(t("{size} numbers", size=size), style="bold")
+			limits = " · ".join(f"{t(name)} <{limit}" for limit, name in scale.LEVELS[size])
 			if not counts:
 				text.append("\n" + t("waiting…"), style="dim")
+				text.append("\n" + limits, style="#4b5563")
 				continue
 			worst = max(counts)
-			points = scale.points(size, worst)
-			text.append(f"   {points}/5", style=f"bold {POINT_COLORS[points]}")
-			limit = scale.needed(size, 1)
+			level = scale.level(size, worst)
+			text.append("   " + (t(level) if level else t("not validated")), style=f"bold {LEVEL_COLORS[level]}")
+			limit = scale.needed(size, "pass")
 			text.append("\n")
 			for count in counts[-30:]:
-				level = min(len(BARS) - 1, count * len(BARS) // limit)
-				text.append(BARS[level], style=POINT_COLORS[scale.points(size, count)])
+				bar = min(len(BARS) - 1, count * len(BARS) // limit)
+				text.append(BARS[bar], style=LEVEL_COLORS[scale.level(size, count)])
 			text.append("\n" + t("best {best} · average {average} · worst {worst}", best=min(counts),
 				average=round(sum(counts) / len(counts)), worst=worst), style="#9ca3af")
+			text.append("\n" + limits, style="#4b5563")
 		self.update(text)
 
 class RunScreen(Screen):
@@ -384,7 +387,7 @@ class RunScreen(Screen):
 		"""From the thread of the run: what shows a line at once, the counter now and then."""
 		now = time.monotonic()
 		shows = kind in ("step", "phase", "check", "plan", "error") or (kind == "test"
-			and (data["status"] not in ("PASS", "INFO") or data["name"].startswith("bench_")))
+			and (data["status"] not in ("PASS", "INFO") or data["name"].split("/")[0] in display.BENCHMARKS))
 		if kind == "test" and not shows and now - self.shown_at < self.PROGRESS_EVERY:
 			self.progress.update(kind, data)
 			return
@@ -410,7 +413,7 @@ class RunScreen(Screen):
 					log.write(detail)
 		elif kind == "test":
 			suite = data["name"].split("/", 1)[0]
-			if suite.startswith("bench_") and data.get("ops") is not None:
+			if suite in display.BENCHMARKS and data.get("ops") is not None:
 				self.query_one(BenchPanel).add(int(suite.split("_")[1]), data["ops"])
 			if data["status"] not in ("PASS", "INFO"):
 				if not self.live_failures:

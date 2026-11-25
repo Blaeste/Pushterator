@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -130,10 +131,14 @@ def check_project(workspace, norminette="norminette", on_check=None):
 		result.add("make.build", make, t("make builds push_swap"), OK)
 	_compile_lines(workspace, result, make)
 	if built is not None:
+		# Before clean: the .o files are read for the globals.
+		_globals(workspace, result)
+		_externals(workspace, result, "push_swap", "code.externals")
 		_relink(workspace, result, make)
 		_clean(workspace, result, make)
 	result.push_swap = workspace.program("push_swap")
 	_bonus(workspace, result, code)
+	_readme(workspace, result)
 	_norm(workspace, result, norminette)
 	return result
 
@@ -201,9 +206,129 @@ def _bonus(workspace, result, code):
 			_tail(output) if status != 0 else t("make bonus ends without a checker program at the root"))
 	else:
 		result.add("bonus.checker", group, label, OK)
+		_externals(workspace, result, "checker", "bonus.externals", group)
 	if workspace.program("push_swap") is None:
 		workspace.make()
 		result.push_swap = workspace.program("push_swap")
+
+# The functions of the libc the subject allows, and those the program needs to start or the compiler adds.
+ALLOWED = {"read", "write", "malloc", "free", "exit"}
+RUNTIME = {"__libc_start_main", "__cxa_finalize", "__gmon_start__", "_ITM_deregisterTMCloneTable",
+	"_ITM_registerTMCloneTable", "__stack_chk_fail", "_Jv_RegisterClasses", "dyld_stub_binder"}
+# A compiler may turn a loop into one of these: a warning, not an error.
+BUILTINS = {"memset", "memcpy", "memmove", "memcmp", "strlen", "bzero"}
+
+def _nm(*args, cwd=None):
+	"""The lines of nm, or None when it cannot run."""
+	try:
+		done = subprocess.run(["nm", *args], capture_output=True, text=True, errors="replace", timeout=60, cwd=cwd)
+	except (OSError, subprocess.TimeoutExpired):
+		return None
+	return done.stdout.splitlines() if done.returncode == 0 else None
+
+def _globals(workspace, result):
+	"""No global variable: the data symbols of the .o files (a static inside a function is only a warning)."""
+	group, label = t("Code"), t("No global variable")
+	objects = [str(path) for path in workspace.path.rglob("*.o")]
+	lines = _nm(*objects) if objects else None
+	if lines is None:
+		result.add("code.globals", group, label, SKIP, t("no object file to read with nm"))
+		return
+	globals_, statics = set(), set()
+	for line in lines:
+		parts = line.split()
+		if len(parts) != 3:
+			continue
+		kind, name = parts[1], parts[2]
+		if kind in "DBCGS":
+			globals_.add(name)
+		elif kind in "dbgs":
+			# A static inside a function gets a suffix: name.0.
+			(statics if "." in name else globals_).add(name.split(".")[0])
+	if globals_:
+		result.add("code.globals", group, label, KO, ", ".join(sorted(globals_)))
+	elif statics:
+		result.add("code.globals", group, label, WARN, t("static variables in functions: {names}",
+			names=", ".join(sorted(statics))))
+	else:
+		result.add("code.globals", group, label, OK)
+
+def _symbol(line):
+	"""The name in a line of nm, without its version (write@GLIBC_2.2.5) nor the _ macOS puts before it."""
+	name = line.split()[-1].split("@")[0]
+	return name[1:] if sys.platform == "darwin" and name.startswith("_") else name
+
+def _externals(workspace, result, program, key, group=None):
+	"""Only read, write, malloc, free and exit from the libc: the undefined symbols of the program."""
+	group = group or t("Code")
+	label = t("Functions allowed by the subject ({program})", program=program)
+	lines = _nm("-D", "-u", str(workspace.path / program)) or _nm("-u", str(workspace.path / program))
+	if lines is None:
+		result.add(key, group, label, SKIP, t("nm cannot read {program}", program=program))
+		return
+	names = {_symbol(line) for line in lines if line.split()}
+	used = names - RUNTIME - ALLOWED
+	forbidden, builtins = sorted(used - BUILTINS), sorted(used & BUILTINS)
+	if forbidden:
+		result.add(key, group, label, KO, t("not allowed: {names}", names=", ".join(forbidden)))
+	elif builtins:
+		result.add(key, group, label, WARN, t("{names}: maybe put there by the compiler", names=", ".join(builtins)))
+	else:
+		result.add(key, group, label, OK)
+
+# The first line the README must have, with the logins.
+FIRST_LINE = re.compile(r"^(\*|_)This project has been created as part of the 42 curriculum by (?P<logins>[^*_]+?)\.?\1\.?\s*$")
+AI_WORDS = re.compile(r"\b(AI|IA|LLM|ChatGPT|GPT|Claude|Copilot|Gemini)\b|artificial intelligence|intelligence artificielle",
+	re.IGNORECASE)
+
+def _readme_sections(text):
+	"""[(title, content)] for the titles with # and the underlined ones."""
+	sections, title, body = [], None, []
+	lines = text.splitlines()
+	for number, line in enumerate(lines):
+		underlined = number + 1 < len(lines) and re.match(r"^\s*(=+|-+)\s*$", lines[number + 1]) and line.strip()
+		heading = re.match(r"^\s*#{1,6}\s+(.*)$", line)
+		if heading or underlined:
+			if title is not None:
+				sections.append((title, "\n".join(body)))
+			title, body = (heading.group(1) if heading else line).strip(), []
+		elif not re.match(r"^\s*(=+|-+)\s*$", line):
+			body.append(line)
+	if title is not None:
+		sections.append((title, "\n".join(body)))
+	return sections
+
+def _readme(workspace, result):
+	"""The README the subject asks for: its first line, its sections, AI, the algorithms and the thresholds."""
+	group = "README"
+	path = next((workspace.path / name for name in ("README.md", "readme.md", "Readme.md")
+		if (workspace.path / name).is_file()), None)
+	if path is None:
+		result.add("readme.exists", group, t("README.md at the root"), KO, t("no README.md"))
+		return
+	result.add("readme.exists", group, t("README.md at the root"), OK)
+	text = path.read_text(encoding="utf-8", errors="replace")
+	first = FIRST_LINE.match(text.splitlines()[0] if text.strip() else "")
+	result.add("readme.first_line", group, t("First line in italics with the logins"), OK if first else KO,
+		"" if first else t("expected: {line}", line="*This project has been created as part of the 42 curriculum by <login1>, <login2>.*"))
+	logins = [login for login in re.split(r",|\band\b|\bet\b", first.group("logins")) if login.strip()] if first else []
+	result.add("readme.learners", group, t("Two learners"), OK if len(logins) == 2 else WARN,
+		"" if len(logins) == 2 else t("the subject asks for exactly 2 learners: {count} found", count=len(logins)))
+	sections = _readme_sections(text)
+	titles = [title for title, _ in sections]
+	absent = [name for name, pattern in (("Description", r"description"), ("Instructions", r"instructions?"),
+		("Resources", r"res+ources?")) if not any(re.search(pattern, title, re.IGNORECASE) for title in titles)]
+	result.add("readme.sections", group, t("Sections Description, Instructions, Resources"), KO if absent else OK,
+		t("missing: {sections}", sections=", ".join(absent)) if absent else "")
+	resources = "\n".join(body for title, body in sections if re.search(r"res+ources?", title, re.IGNORECASE))
+	result.add("readme.ai", group, t("Use of AI said in Resources"), OK if AI_WORDS.search(resources) else WARN,
+		"" if AI_WORDS.search(resources) else t("the subject asks for which tasks and which parts AI was used"))
+	algorithms = re.search(r"algorithm|algorithme|strateg", text, re.IGNORECASE) and re.search(r"O\s*\(", text)
+	result.add("readme.algorithms", group, t("The algorithms explained"), OK if algorithms else WARN,
+		"" if algorithms else t("the subject asks for the algorithms chosen, with their complexity"))
+	adaptive = re.search(r"disorder|désordre", text, re.IGNORECASE) and re.search(r"0[.,]2", text) and re.search(r"0[.,]5", text)
+	result.add("readme.adaptive", group, t("The thresholds of the adaptive strategy"), OK if adaptive else WARN,
+		"" if adaptive else t("the subject asks for the rationale of the thresholds (0.2 and 0.5 of disorder)"))
 
 def _norm(workspace, result, norminette):
 	group = t("Norm")

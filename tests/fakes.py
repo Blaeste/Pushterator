@@ -2,20 +2,28 @@
 
 make_push_swap(folder, mode) writes an executable that reads its arguments
 like a C program would (a sign, digits, the range of an int, no duplicate),
-then sorts with a selection sort: the smallest number rotated to the top
-and pushed to b, the last three sorted by the shortest way, then all back.
-It passes the small cases but gets no point in the benchmarks. A mode
-breaks it in one way:
+with the selectors of the subject (--simple, --medium, --complex,
+--adaptive) and --bench. --simple is a selection sort (the smallest number
+rotated to the top and pushed to b, the last three sorted by the shortest
+way); --medium, --complex and --adaptive on a disorder of 0.2 or more sort
+the ranks bit by bit (a radix sort: about 1100 operations for 100 numbers).
+--bench prints the disorder, the strategy and its class, and the count of
+each operation on the standard error. A mode breaks it in one way:
 
-	good             as above
-	error_on_stdout  writes Error on the standard output
-	no_newline       writes Error without its newline
-	crash            killed by SIGSEGV
-	slow             sleeps 30 s
-	garbage          writes an operation that does not exist
-	unsorted         forgets the last operation
-	chatty           prints sa sa on a sorted list, and with no argument
-	accepts_all      no Error at all: what is not a number counts as 0
+	good               as above
+	error_on_stdout    writes Error on the standard output
+	no_newline         writes Error without its newline
+	crash              killed by SIGSEGV
+	slow               sleeps 30 s
+	garbage            writes an operation that does not exist
+	unsorted           forgets the last operation
+	chatty             prints sa sa on a sorted list, and with no argument
+	accepts_all        no Error at all: what is not a number counts as 0
+	stderr_always      writes a debug line on the standard error, even without --bench
+	no_bench           ignores --bench
+	bench_wrong_count  gives one operation more in --bench
+	slow_medium        --medium is the selection sort too: more than O(n√n)
+	simple_only        every selector is the selection sort, the default too
 """
 
 import stat
@@ -28,6 +36,8 @@ import time
 
 MODE = %r
 INT_MIN, INT_MAX = -2 ** 31, 2 ** 31 - 1
+OPS = ("sa", "sb", "ss", "pa", "pb", "ra", "rb", "rr", "rra", "rrb", "rrr")
+CLASSES = {"simple": "O(n^2)", "medium": "O(n*sqrt(n))", "complex": "O(n log n)"}
 
 def fail():
 	stream = sys.stdout if MODE == "error_on_stdout" else sys.stderr
@@ -38,25 +48,38 @@ if MODE == "crash":
 	os.kill(os.getpid(), 11)
 if MODE == "slow":
 	time.sleep(30)
+if MODE == "stderr_always":
+	sys.stderr.write("debug: starting\n")
 args = sys.argv[1:]
-if not args:
+strategy, bench = "adaptive", False
+words = []
+for arg in args:
+	if arg in ("--simple", "--medium", "--complex", "--adaptive"):
+		strategy = arg[2:]
+	elif arg == "--bench":
+		bench = True
+	else:
+		words.append(arg)
+if not words:
 	if MODE == "chatty":
 		print("sa")
 	sys.exit(0)
 numbers = []
-for arg in args:
-	digits = arg[1:] if arg[:1] in ("+", "-") else arg
+for word in words:
+	digits = word[1:] if word[:1] in ("+", "-") else word
 	if not digits.isdigit():
 		if MODE != "accepts_all":
 			fail()
-		arg = "0"
-	number = int(arg)
+		word = "0"
+	number = int(word)
 	if not INT_MIN <= number <= INT_MAX:
 		fail()
 	numbers.append(number)
 if len(set(numbers)) != len(numbers) and MODE != "accepts_all":
 	fail()
 
+pairs = len(numbers) * (len(numbers) - 1) // 2
+disorder = sum(numbers[i] > numbers[j] for i in range(len(numbers)) for j in range(i + 1, len(numbers))) / pairs if pairs else 0.0
 a, b, ops = list(numbers), [], []
 
 def do(op):
@@ -89,18 +112,43 @@ def sort_three():
 				do(op)
 			return
 
+def selection():
+	while len(a) > 3:
+		place = a.index(min(a))
+		while a.index(min(a)) != 0:
+			do("ra" if place <= len(a) // 2 else "rra")
+		do("pb")
+	sort_three()
+	while b:
+		do("pa")
+
+def radix():
+	ranks = {number: rank for rank, number in enumerate(sorted(a))}
+	a[:] = [ranks[number] for number in a]
+	bits = max(1, (len(a) - 1).bit_length())
+	for bit in range(bits):
+		for _ in range(len(a)):
+			if (a[0] >> bit) & 1:
+				do("ra")
+			else:
+				do("pb")
+		while b:
+			do("pa")
+
+used = strategy
+if strategy == "adaptive":
+	used = "simple" if disorder < 0.2 else "complex"
+if MODE == "simple_only" or (MODE == "slow_medium" and strategy == "medium"):
+	used = "simple"
 if a != sorted(a):
 	if len(a) == 2:
 		do("sa")
-	else:
-		while len(a) > 3:
-			place = a.index(min(a))
-			while a.index(min(a)) != 0:
-				do("ra" if place <= len(a) // 2 else "rra")
-			do("pb")
+	elif len(a) == 3:
 		sort_three()
-		while b:
-			do("pa")
+	elif used == "simple":
+		selection()
+	else:
+		radix()
 elif MODE == "chatty":
 	ops = ["sa", "sa"]
 if MODE == "garbage" and ops:
@@ -109,6 +157,13 @@ if MODE == "unsorted" and ops:
 	ops.pop()
 if ops:
 	print("\n".join(ops))
+if bench and MODE != "no_bench":
+	name = strategy if strategy != "adaptive" else "adaptive (" + used + ")"
+	total = len(ops) + (1 if MODE == "bench_wrong_count" else 0)
+	sys.stderr.write("[bench] disorder: %%.2f%%%%\n" %% (disorder * 100))
+	sys.stderr.write("[bench] strategy: %%s %%s\n" %% (name, CLASSES[used if used != "adaptive" else "complex"]))
+	sys.stderr.write("[bench] total_ops: %%d\n" %% total)
+	sys.stderr.write("[bench] " + " ".join("%%s: %%d" %% (op, ops.count(op)) for op in OPS) + "\n")
 '''
 
 def make_push_swap(folder, mode="good", name="push_swap"):

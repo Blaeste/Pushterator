@@ -35,10 +35,13 @@ re: fclean all
 """
 
 def make_fake_project(folder, mode="good", makefile=MAKEFILE):
+	"""A push_swap project whose Makefile copies the fake push_swap, with the README the subject asks for."""
+	from tests.test_project import GOOD_README
 	project = Path(folder) / "push_swap"
 	project.mkdir()
 	(project / "fake.py").write_text(PROGRAM % mode)
 	(project / "Makefile").write_text(makefile)
+	(project / "README.md").write_text(GOOD_README)
 	return project
 
 OPTIONS = dict(seed=5, runs=1, timeout=10, valgrind=None, norminette="no-norminette")
@@ -67,9 +70,13 @@ class TestTheRun(EngineTestCase):
 		self.assertEqual(bench.runs, 2)
 		self.assertLessEqual(bench.best, bench.average)
 		self.assertLessEqual(bench.average, bench.worst)
-		# The points of the worst run.
-		self.assertLessEqual(bench.points, 1)
-		self.assertEqual(report.bench[500].points, 0)
+		# The level of the worst run: a radix sort is good, not excellent.
+		self.assertEqual((bench.level, report.bench[500].level), ("good", "good"))
+		self.assertTrue(report.passed)
+
+	def test_a_selection_sort_does_not_validate_500(self):
+		report = test_project(make_fake_project(self.folder, "simple_only"), **OPTIONS)
+		self.assertIsNone(report.bench[500].level)
 		self.assertFalse(report.passed)
 
 	def test_a_project_that_does_not_build(self):
@@ -121,12 +128,13 @@ class TestTheCommandLine(EngineTestCase):
 		return subprocess.run([str(LAUNCHER), *args], capture_output=True, text=True, timeout=300)
 
 	def test_the_text_report_and_the_exit_code(self):
-		project = make_fake_project(self.folder)
+		project = make_fake_project(self.folder, "simple_only")
 		done = self.run_cli(str(project), "--plain", "--runs", "1", "--no-valgrind", "--no-color")
 		self.assertEqual(done.returncode, 1, done.stderr)
 		self.assertIn("Benchmarks", done.stdout)
 		self.assertIn("make builds push_swap", done.stdout)
 		self.assertIn("✗ KO", done.stdout)
+		self.assertIn("not validated", done.stdout)
 
 	def test_the_json_and_the_stream(self):
 		project = make_fake_project(self.folder)

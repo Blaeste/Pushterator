@@ -1,7 +1,7 @@
 """The results for other tools (42pal): the JSON of --json (format 1, like libfterator) and --stream.
 
 The JSON is written even when nothing could run. Its fields are those of
-libfterator, plus the operations and the points of each test, and the
+libfterator, plus the operations and the level of each test, and the
 benchmarks ("bench"); the benchmarks are in the notes too, which 42pal
 shows.
 """
@@ -16,9 +16,9 @@ from pswap.i18n import t
 JSON_FORMAT = 1
 
 def bench_notes(report):
-	return [t("{size} numbers: best {best}, average {average}, worst {worst} operations: {points}/5",
-		size=bench.size, best=bench.best, average=bench.average, worst=bench.worst, points=bench.points)
-		for bench in report.bench.values()]
+	return [t("{size} numbers: best {best}, average {average}, worst {worst} operations: {level}",
+		size=bench.size, best=bench.best, average=bench.average, worst=bench.worst,
+		level=t(bench.level) if bench.level else t("not validated")) for bench in report.bench.values()]
 
 def to_dict(report, lang="en"):
 	error = {"title": report.error[0], "detail": report.error[1]} if report.error else None
@@ -34,7 +34,7 @@ def to_dict(report, lang="en"):
 		"conformity": [check_dict(check) for check in report.checks],
 		"tests": [test_dict(result) for result in report.results],
 		"bench": {str(size): {"runs": bench.runs, "best": bench.best, "average": bench.average, "worst": bench.worst,
-			"points": bench.points, "counts": bench.counts} for size, bench in report.bench.items()},
+			"level": bench.level, "counts": bench.counts} for size, bench in report.bench.items()},
 	}
 
 def to_json(report, path, lang="en"):

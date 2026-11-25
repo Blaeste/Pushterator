@@ -1,21 +1,23 @@
-"""The limits of push_swap and the scale of its evaluation, in one place: they follow the subject."""
+"""The benchmarks of the subject, in one place: they follow it.
 
-# The most operations allowed for a few numbers.
-LIMITS = {2: 1, 3: 3, 5: 12}
+For 100 and 500 random numbers, under each number of operations, the
+level: excellent, good, or pass (the minimum to validate).
+"""
 
-# The scale of the benchmarks: under each number of operations, the points (out of 5).
-SCALE = {
-	100: ((700, 5), (900, 4), (1100, 3), (1300, 2), (1500, 1)),
-	500: ((5500, 5), (7000, 4), (8500, 3), (10000, 2), (11500, 1)),
+LEVELS = {
+	100: ((700, "excellent"), (1500, "good"), (2000, "pass")),
+	500: ((5500, "excellent"), (8000, "good"), (12000, "pass")),
 }
+# From the best level to the lowest one.
+ORDER = ("excellent", "good", "pass")
 
-def points(size, count):
-	"""The points of `count` operations for `size` numbers."""
-	for limit, value in SCALE[size]:
+def level(size, count):
+	"""The level of `count` operations for `size` numbers, or None (not validated)."""
+	for limit, name in LEVELS[size]:
 		if count < limit:
-			return value
-	return 0
+			return name
+	return None
 
-def needed(size, value):
-	"""Under how many operations `value` points are given."""
-	return next(limit for limit, points_ in SCALE[size] if points_ == value)
+def needed(size, name):
+	"""Under how many operations the level `name` is reached."""
+	return next(limit for limit, level_ in LEVELS[size] if level_ == name)

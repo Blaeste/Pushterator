@@ -142,3 +142,82 @@ class TestBrokenProjects(ProjectTestCase):
 
 if __name__ == "__main__":
 	unittest.main()
+
+GOOD_README = """*This project has been created as part of the 42 curriculum by alice, bob.*
+
+## Description
+Sorts numbers with two stacks.
+
+## Instructions
+make, then ./push_swap 3 2 1
+
+## Resources
+Articles on sorting. AI was used to review the README.
+
+## Algorithms
+A selection sort in O(n^2), chunks in O(n√n), a radix sort in O(n log n), and an adaptive strategy:
+below a disorder of 0.2 the selection sort, below 0.5 the chunks, else the radix sort.
+"""
+
+class TestTheReadme(ProjectTestCase):
+
+	def checks_with(self, readme):
+		project = make_project(self.folder)
+		if readme is not None:
+			(project / "README.md").write_text(readme)
+		_, _, checks = self.check(project)
+		return checks
+
+	def test_a_good_readme(self):
+		checks = self.checks_with(GOOD_README)
+		for key in ("readme.exists", "readme.first_line", "readme.learners", "readme.sections", "readme.ai",
+				"readme.algorithms", "readme.adaptive"):
+			self.assertEqual(checks[key].status, "OK", (key, checks[key].detail))
+
+	def test_no_readme(self):
+		self.assertEqual(self.checks_with(None)["readme.exists"].status, "KO")
+
+	def test_the_first_line(self):
+		checks = self.checks_with(GOOD_README.replace("*This project", "This project", 1))
+		self.assertEqual(checks["readme.first_line"].status, "KO")
+
+	def test_one_learner_only(self):
+		checks = self.checks_with(GOOD_README.replace("alice, bob", "alice"))
+		self.assertEqual(checks["readme.learners"].status, "WARN")
+
+	def test_a_missing_section(self):
+		checks = self.checks_with(GOOD_README.replace("## Instructions", "## How"))
+		self.assertEqual(checks["readme.sections"].status, "KO")
+		self.assertIn("Instructions", checks["readme.sections"].detail)
+
+	def test_no_ai_no_algorithms_no_thresholds(self):
+		readme = GOOD_README.replace("AI was used to review the README.", "").split("## Algorithms")[0]
+		checks = self.checks_with(readme)
+		self.assertEqual(checks["readme.ai"].status, "WARN")
+		self.assertEqual(checks["readme.algorithms"].status, "WARN")
+		self.assertEqual(checks["readme.adaptive"].status, "WARN")
+
+class TestTheCode(ProjectTestCase):
+
+	def checks_with(self, main):
+		project = make_project(self.folder)
+		(project / "main.c").write_text(main)
+		_, _, checks = self.check(project)
+		return checks
+
+	def test_no_global_and_allowed_functions(self):
+		checks = self.checks_with("#include <unistd.h>\n#include <stdlib.h>\nint\tmain(void)\n{\n\tchar\t*p = malloc(1);\n"
+			"\tfree(p);\n\twrite(1, \"\", 0);\n\treturn (0);\n}\n")
+		self.assertEqual(checks["code.globals"].status, "OK")
+		self.assertEqual(checks["code.externals"].status, "OK", checks["code.externals"].detail)
+
+	def test_a_global_variable(self):
+		checks = self.checks_with("int\tg_count;\nstatic int\tg_hidden = 3;\nint\tmain(void)\n{\n\treturn (g_count + g_hidden);\n}\n")
+		self.assertEqual(checks["code.globals"].status, "KO")
+		self.assertIn("g_count", checks["code.globals"].detail)
+		self.assertIn("g_hidden", checks["code.globals"].detail)
+
+	def test_a_forbidden_function(self):
+		checks = self.checks_with("#include <stdio.h>\nint\tmain(void)\n{\n\tprintf(\"%d\\n\", 42);\n\treturn (0);\n}\n")
+		self.assertEqual(checks["code.externals"].status, "KO")
+		self.assertIn("printf", checks["code.externals"].detail)

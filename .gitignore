@@ -1,2 +1,6 @@
 __pycache__/
 *.pyc
+
+# The subjects of 42 never go in the repository
+*.subject.pdf
+*subject*.pdf

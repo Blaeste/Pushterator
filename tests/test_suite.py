@@ -28,16 +28,19 @@ class FakeTestCase(unittest.TestCase):
 
 class TestTheScale(unittest.TestCase):
 
-	def test_the_points_of_100_and_500(self):
-		self.assertEqual(scale.points(100, 699), 5)
-		self.assertEqual(scale.points(100, 700), 4)
-		self.assertEqual(scale.points(100, 1499), 1)
-		self.assertEqual(scale.points(100, 1500), 0)
-		self.assertEqual(scale.points(500, 5499), 5)
-		self.assertEqual(scale.points(500, 11500), 0)
+	def test_the_levels_of_100_and_500(self):
+		self.assertEqual(scale.level(100, 699), "excellent")
+		self.assertEqual(scale.level(100, 700), "good")
+		self.assertEqual(scale.level(100, 1499), "good")
+		self.assertEqual(scale.level(100, 1999), "pass")
+		self.assertIsNone(scale.level(100, 2000))
+		self.assertEqual(scale.level(500, 5499), "excellent")
+		self.assertEqual(scale.level(500, 7999), "good")
+		self.assertEqual(scale.level(500, 11999), "pass")
+		self.assertIsNone(scale.level(500, 12000))
 
-	def test_the_limits_of_few_numbers(self):
-		self.assertEqual((scale.LIMITS[3], scale.LIMITS[5]), (3, 12))
+	def test_under_how_many(self):
+		self.assertEqual((scale.needed(100, "pass"), scale.needed(500, "excellent")), (2000, 5500))
 
 class TestTheCases(unittest.TestCase):
 
@@ -61,24 +64,36 @@ class TestTheCases(unittest.TestCase):
 
 class TestAGoodProgram(FakeTestCase):
 
-	def test_everything_but_the_benchmarks_passes(self):
+	def test_everything_passes(self):
 		results = self.results()
-		for suite in ("errors", "sorted", "size_2", "size_3", "size_4", "size_5", "random"):
-			self.assertEqual(self.statuses(results, suite), {"PASS"}, suite)
+		for suite in ("errors", "sorted", "size_2", "size_3", "size_4", "size_5", "random", "strategy_simple",
+				"strategy_medium", "strategy_complex", "strategy_adaptive", "complexity", "bench_100", "bench_500",
+				"bench_mode"):
+			bad = {name: result.detail for name, result in results.items() if name.startswith(suite + "/") and result.bad}
+			self.assertEqual(bad, {}, suite)
+			self.assertTrue(any(name.startswith(suite + "/") for name in results), suite)
 		self.assertEqual(results["errors/no_arguments"].status, "PASS")
+		self.assertEqual(results["errors/selector_then_duplicate"].status, "PASS")
 
 	def test_the_number_of_operations_is_given(self):
 		results = self.results()
 		self.assertLessEqual(results["size_3/3_2_1"].ops, 3)
 		self.assertIn("operations", results["size_3/3_2_1"].detail)
 
-	def test_a_naive_sort_gets_no_point_for_500(self):
-		results = self.results(runs=1)
-		bench = results["bench_500/run_1"]
-		self.assertEqual((bench.status, bench.points), ("FAIL", 0))
-		self.assertIn("0 points", bench.detail)
-		# For 100 numbers, a selection sort is worth a point at most.
-		self.assertLessEqual(results["bench_100/run_1"].points, 1)
+	def test_the_level_of_each_benchmark_run(self):
+		results = self.results(runs=1, steps=("bench",))
+		self.assertEqual((results["bench_100/run_1"].status, results["bench_100/run_1"].level), ("PASS", "good"))
+		self.assertIn("good", results["bench_500/run_1"].detail)
+
+	def test_a_selection_sort_does_not_validate_500(self):
+		bench = self.results("simple_only", runs=1, steps=("bench",))["bench_500/run_1"]
+		self.assertEqual((bench.status, bench.level), ("FAIL", None))
+		self.assertIn("under 12000 to pass", bench.detail)
+
+	def test_no_limit_for_a_few_numbers(self):
+		"""The subject of 2026 has none: its own example sorts 5 numbers in 13 operations."""
+		results = self.results("simple_only", steps=("small",))
+		self.assertEqual(self.statuses(results, "size_5"), {"PASS"})
 
 	def test_the_undefined_cases_are_shown_not_counted(self):
 		results = self.results()
@@ -128,6 +143,55 @@ class TestBrokenPrograms(FakeTestCase):
 		self.assertEqual(results["sorted/already_sorted"].status, "FAIL")
 		self.assertIn("none expected", results["sorted/already_sorted"].detail)
 		self.assertEqual(results["errors/no_arguments"].status, "FAIL")
+
+class TestTheSubjectOf2026(FakeTestCase):
+	"""The selectors, the complexity of each strategy, and --bench."""
+
+	def test_each_selector_sorts_every_kind_of_input(self):
+		results = self.results(steps=("strategies",))
+		for strategy in ("simple", "medium", "complex", "adaptive"):
+			self.assertIn(f"strategy_{strategy}/random_500", results)
+			self.assertEqual(self.statuses(results, f"strategy_{strategy}"), {"PASS"})
+
+	def test_the_growth_of_each_strategy(self):
+		results = self.results(steps=("strategies", "complexity"))
+		self.assertIn("within O(n log n)", results["complexity/complex"].detail)
+		self.assertIn("within O(n²)", results["complexity/simple"].detail)
+
+	def test_a_medium_strategy_in_n2_is_a_warning(self):
+		results = self.results("slow_medium", steps=("strategies", "complexity"))
+		self.assertEqual(results["complexity/medium"].status, "WARN")
+		self.assertIn("more than O(n√n)", results["complexity/medium"].detail)
+		# A warning is not a failure.
+		self.assertFalse(results["complexity/medium"].bad)
+
+	def test_bench_gives_everything_right(self):
+		results = self.results(steps=("bench_mode",))
+		self.assertEqual(results["bench_mode/random_100"].status, "PASS")
+		self.assertIn("O(n log n)", results["bench_mode/random_100"].detail)
+		self.assertEqual(results["bench_mode/sorted"].status, "PASS")
+
+	def test_bench_ignored(self):
+		results = self.results("no_bench", steps=("bench_mode",))
+		self.assertEqual(results["bench_mode/random_100"].status, "FAIL")
+		self.assertIn("no disorder", results["bench_mode/random_100"].detail)
+
+	def test_a_wrong_total_in_bench(self):
+		results = self.results("bench_wrong_count", steps=("bench_mode",))
+		self.assertIn("total", results["bench_mode/random_100"].detail)
+
+	def test_the_class_of_each_regime_of_the_adaptive_strategy(self):
+		results = self.results(steps=("bench_mode",))
+		# The fake one sorts a medium disorder like a high one: O(n log n) where O(n√n) is expected.
+		self.assertEqual(results["bench_mode/adaptive_low"].status, "PASS")
+		self.assertEqual(results["bench_mode/adaptive_medium"].status, "WARN")
+		self.assertIn("O(n√n) is expected", results["bench_mode/adaptive_medium"].detail)
+		self.assertEqual(results["bench_mode/adaptive_high"].status, "PASS")
+
+	def test_nothing_on_the_standard_error_without_bench(self):
+		results = self.results("stderr_always", steps=("sorted",))
+		self.assertEqual(results["sorted/one_number"].status, "FAIL")
+		self.assertIn("without --bench", results["sorted/one_number"].detail)
 
 class TestTheEvents(FakeTestCase):
 

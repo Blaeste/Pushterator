@@ -1,9 +1,11 @@
 # Pushterator
 
-A tester for **push_swap**, with the interface of [42pal](https://github.com/Blaeste/42pal): the moving 42PAL
-logo, the cards, the colors. It builds your project on a copy, checks the Makefile and the norm, runs
-push_swap (and your checker) on hundreds of cases, scores the benchmarks of 100 and 500 numbers, looks for
-leaks with valgrind, and shows everything live. A visualizer plays your sort, operation by operation.
+A tester for **push_swap** (the subject of 2026, version 1.2), with the interface of
+[42pal](https://github.com/Blaeste/42pal): the moving 42PAL logo, the cards, the colors. It builds your project
+on a copy, checks the Makefile, the code, the README and the norm, runs push_swap (and your checker) on hundreds
+of cases, tries each of your four strategies and measures their complexity, checks `--bench`, rates the
+benchmarks of 100 and 500 numbers, looks for leaks with valgrind, and shows everything live. A visualizer plays
+your sort, operation by operation, strategy by strategy.
 
 ## Install
 
@@ -42,37 +44,46 @@ tests the copy.
 | Step | Checks |
 |---|---|
 | Project | `make` builds `push_swap`, `NAME = push_swap`, the rules `$(NAME) all clean fclean re`, `cc` with `-Wall -Wextra -Werror`, no relink, what `clean`, `fclean` and `re` do, `make bonus` builds `checker`, the norminette |
-| Errors | `Error` and a newline on the standard error, nothing on the output: not a number, a duplicate, beyond an `int`; nothing at all with no argument |
+| Code | no global variable (read in the `.o` with `nm`), no function of the libc but `read`, `write`, `malloc`, `free` and `exit` |
+| README | its first line in italics with the logins of the 2 learners, the sections Description, Instructions and Resources (with the use of AI), the algorithms with their complexity, the thresholds of the adaptive strategy |
+| Errors | `Error` and a newline on the standard error, nothing on the output: not a number, a duplicate, beyond an `int`, also after a selector; nothing at all with no argument |
 | Already sorted | no operation for one number, a sorted list, `INT_MIN 0 INT_MAX` |
-| Small lists | every permutation of 2, 3, 4 and 5 numbers: 1 operation at most for 2, 3 for 3, 12 for 5 |
+| Small lists | every permutation of 2, 3, 4 and 5 numbers (the subject sets no limit for them: the number of operations is shown) |
 | Random sizes | 6 to 50 numbers, sorted by the checker of Pushterator |
-| Benchmarks | 100 and 500 numbers, `--runs` times: the best, the average, the worst, and the points of the worst |
-| Checker (bonus) | `OK`, `KO` (b not empty too), `Error` for a wrong instruction or wrong numbers, nothing with no argument, and your checker on the operations of your push_swap |
+| Strategies | `--simple`, `--medium`, `--complex` and `--adaptive`, each on a sorted list, 3 and 5 numbers, a reversed list, a low and a medium disorder, 100 and 500 random numbers |
+| Complexity | how the operations of each strategy grow from 100 to 500 numbers, against its class: O(n²), O(n√n), O(n log n) (a warning when it grows faster) |
+| Benchmarks | 100 and 500 numbers, `--runs` times: the best, the average, the worst, and the level of the worst |
+| `--bench` | the operations still sort, and the standard error gives the disorder in % with two decimals, the strategy and its class, the total, and the count of each operation, all checked against Pushterator; the class of the adaptive strategy for a low, a medium and a high disorder; nothing on the standard error without `--bench` |
+| Checker (bonus) | `OK`, `KO` (b not empty too), `Error` for a wrong instruction or wrong numbers (`""` too), nothing with no argument, and your checker on the operations of your push_swap |
 | Leaks | a few cases under valgrind: `LEAK` for blocks definitely or indirectly lost, `MEMERR` for an invalid read, write or free, or an uninitialised value, with where it happens |
-| Undefined cases | `+5`, `-0` with `0`, `""`, `"3 2 1"` in one string...: what your push_swap does, never counted |
+| Undefined cases | `+5`, `-0` with `0`, `""`, `"3 2 1"` in one string, an unknown or a second selector...: what your push_swap does, never counted |
 
-Each run can also end in `CRASH` (a signal, like SIGSEGV) or `TIMEOUT`. The numbers come from a seed
-(`--seed`): the same seed gives the same cases.
+Each run can also end in `CRASH` (a signal, like SIGSEGV) or `TIMEOUT`. The disorder is the one of the subject:
+the share of the pairs of numbers in the wrong order. The numbers come from a seed (`--seed`): the same seed
+gives the same cases.
 
-The points of the benchmarks, for the worst run:
+The levels of the benchmarks, for the worst run:
 
-| Numbers | 5 | 4 | 3 | 2 | 1 |
-|---|---|---|---|---|---|
-| 100 | under 700 | under 900 | under 1100 | under 1300 | under 1500 |
-| 500 | under 5500 | under 7000 | under 8500 | under 10000 | under 11500 |
+| Numbers | excellent | good | pass (to validate) |
+|---|---|---|---|
+| 100 | under 700 | under 1500 | under 2000 |
+| 500 | under 5500 | under 8000 | under 12000 |
 
 ## The visualizer
 
-`v` after a run plays the worst run of the benchmark of 100 with your push_swap. The stacks a and b are
-drawn as bars, each number as high as its rank.
+`v` after a run plays the worst run of the benchmark of 100 with your push_swap. The stacks a and b are drawn
+as columns of bars, two numbers a line, each as long as its rank; the numbers the last operation moved shine.
+On the side: the operation now, the last ones, the count of each, and the disorder of a as it falls.
 
 | Key | Effect |
 |---|---|
 | Space | play or pause |
 | ← → | one operation back or forward |
 | + - | faster or slower |
-| s | another size: 5, 100 or 500 numbers |
-| n | another list of the same size |
+| 1 2 3 4 | the same numbers sorted again with `--simple`, `--medium`, `--complex`, `--adaptive` |
+| s | another size: 5, 10, 50, 100 or 500 numbers |
+| d | another disorder: low, medium, random, reversed |
+| n | another list |
 | Esc | back to the report |
 
 ## Options
@@ -96,7 +107,7 @@ The exit code is `0` when everything passes, `1` when something fails, `2` for a
 `--json` and `--stream` follow the contract of
 [libfterator](https://github.com/Blaeste/Libfterator), so that 42pal can run Pushterator from its Testers
 menu. The JSON has `"format": 1`, the checks of the project in `conformity`, each run in `tests` (with
-`ops` and `points` when there are some), the benchmarks in `bench` and in `notes`, and `error` when the
+`ops` and `level` when there are some), the benchmarks in `bench` and in `notes`, and `error` when the
 tests could not run. `--stream` gives `start`, `step` (`subject`, then `tests`), `check`, `plan`, `phase`,
 `test` and `error`.
 

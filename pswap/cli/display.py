@@ -24,6 +24,12 @@ SUITES = {
 	"size_4": N_("4 numbers"),
 	"size_5": N_("5 numbers"),
 	"random": N_("random sizes"),
+	"strategy_simple": "--simple",
+	"strategy_medium": "--medium",
+	"strategy_complex": "--complex",
+	"strategy_adaptive": "--adaptive",
+	"complexity": N_("complexity of the strategies"),
+	"bench_mode": "--bench",
 	"checker": N_("checker (bonus)"),
 	"leaks": N_("leaks (valgrind)"),
 }
@@ -34,7 +40,10 @@ PHASES = {
 	"sorted": N_("already sorted"),
 	"small": N_("small lists"),
 	"random": N_("random sizes"),
+	"strategies": N_("strategies"),
+	"complexity": N_("complexity"),
 	"bench": N_("benchmarks"),
+	"bench_mode": "--bench",
 	"checker": N_("checker (bonus)"),
 	"leaks": N_("leaks (valgrind)"),
 	"info": N_("undefined cases"),
@@ -67,16 +76,29 @@ def score(passed, total):
 def details(text, indent=12, lines=4):
 	return [Text(" " * indent + line, style="dim") for line in text.splitlines()[:lines]]
 
-def points_bar(points, width=10):
-	filled = round(width * points / 5)
-	return Text("━" * filled, style="green" if points >= 4 else "yellow" if points else "red").append(
-		"─" * (width - filled), style="dim")
+# The levels of the benchmarks, to be translated where they are shown.
+LEVEL_NAMES = (N_("excellent"), N_("good"), N_("pass"))
+
+# The color of each level of the benchmarks, and of not validated (None).
+LEVEL_STYLES = {"excellent": "bold green", "good": "bold #a3e635", "pass": "bold yellow", None: "bold red"}
+
+def level_text(level):
+	return Text(t(level) if level else t("not validated"), style=LEVEL_STYLES[level])
+
+def level_bar(size, count, width=12):
+	"""A bar that fills up to the limit of pass: the fewer operations, the shorter."""
+	limit = scale.needed(size, "pass")
+	filled = min(width, round(width * count / limit))
+	return Text("━" * filled, style=LEVEL_STYLES[scale.level(size, count)]).append("─" * (width - filled), style="dim")
+
+# The suites of the benchmarks (bench_mode is the report of --bench, another suite).
+BENCHMARKS = ("bench_100", "bench_500")
 
 def suites(results):
 	"""[(suite, [results])] in the order of the results, the benchmarks and the undefined cases apart."""
 	grouped = []
 	for result in results:
-		if result.suite.startswith("bench_") or result.suite == "info":
+		if result.suite in BENCHMARKS or result.suite == "info":
 			continue
 		if not grouped or grouped[-1][0] != result.suite:
 			grouped.append((result.suite, []))
@@ -110,15 +132,41 @@ def bench_lines(report):
 		line.append(t("best {best} · average {average} · worst {worst}", best=bench.best, average=bench.average,
 			worst=bench.worst))
 		line.append("   ")
-		line.append_text(points_bar(bench.points))
-		line.append(f" {bench.points}/5", style="bold")
+		line.append_text(level_bar(size, bench.worst))
+		line.append(" ")
+		line.append_text(level_text(bench.level))
 		lines.append(line)
-		if bench.points < 5:
-			lines.append(Text("                " + t("5/5 under {count} operations", count=scale.needed(size, 5)),
-				style="dim"))
+		better = scale.ORDER[:scale.ORDER.index(bench.level)] if bench.level else scale.ORDER
+		if better:
+			target = better[-1]
+			lines.append(Text("                " + t("{level} under {count} operations", level=t(target),
+				count=scale.needed(size, target)), style="dim"))
 	for result in report.results:
-		if result.suite.startswith("bench_") and result.bad and result.points is None:
+		if result.suite in BENCHMARKS and result.bad and result.ops is None:
 			lines += result_line(result)
+	return lines
+
+def suite_lines(suite, results):
+	"""A suite: its score, then its failures and its warnings; one line when they all fail the same way."""
+	counted = [result for result in results if result.status != "INFO"]
+	bad = [result for result in counted if result.bad]
+	line = leader(t(SUITES.get(suite, suite)))
+	if not counted:
+		line.append(" " + t("not measured"), style="dim")
+		return [line] + details(results[0].detail, indent=4, lines=1)
+	line.append_text(score(len(counted) - len(bad), len(counted)))
+	lines = [line]
+	if len(bad) > 2 and len(bad) == len(counted) and len({result.detail for result in bad}) == 1:
+		same = Text("    ")
+		same.append_text(status(bad[0].status))
+		same.append(t("all {count}", count=len(bad)))
+		return lines + [same] + details(bad[0].detail, lines=2)
+	# The failures, then the warnings (not counted, but to look at).
+	shown = bad + [result for result in results if result.status == "WARN"]
+	for result in shown[:10]:
+		lines += result_line(result)
+	if len(shown) > 10:
+		lines.append(Text("    " + t("… and {count} more", count=len(shown) - 10), style="dim"))
 	return lines
 
 def report_lines(report, name="pushterator"):
@@ -145,14 +193,7 @@ def report_lines(report, name="pushterator"):
 		section.append_text(score(passed, total))
 		lines.append(section)
 		for suite, results in grouped:
-			bad = [result for result in results if result.bad]
-			line = leader(t(SUITES.get(suite, suite)))
-			line.append_text(score(len(results) - len(bad), len(results)))
-			lines.append(line)
-			for result in bad[:10]:
-				lines += result_line(result)
-			if len(bad) > 10:
-				lines.append(Text("    " + t("… and {count} more", count=len(bad) - 10), style="dim"))
+			lines += suite_lines(suite, results)
 	if report.bench:
 		lines.append(Text("\n" + t("Benchmarks"), style="bold"))
 		lines += bench_lines(report)
@@ -175,7 +216,7 @@ def verdict(report):
 		scores.append(t("project {passed}/{total}", passed=report.conformity_score[0], total=report.conformity_score[1]))
 	if report.results:
 		scores.append(t("tests {passed}/{total}", passed=report.test_score[0], total=report.test_score[1]))
-	scores += [f"{size}: {bench.points}/5" for size, bench in report.bench.items()]
+	scores += [f"{size}: {t(bench.level) if bench.level else t('not validated')}" for size, bench in report.bench.items()]
 	if scores:
 		text.append("  " + " · ".join(scores))
 	return text

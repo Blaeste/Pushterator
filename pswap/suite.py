@@ -1,32 +1,36 @@
 """Running push_swap on the cases, and what Pushterator says of each run.
 
 run_suite gives, in order: ("step", name) when a step starts, ("plan",
-count) with the number of runs of the step, then a Result for each run.
+count) with the number of results of the step, then a Result for each one.
 The runs of a step go in parallel; their results come in the order of the
-cases.
+cases. The step complexity runs nothing: it measures how the operations
+of each strategy grow from 100 to 500 numbers.
 """
 
+import math
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 
 from pswap import scale
-from pswap.cases import (BENCH, CHECK_KO, CHECK_OK, ERROR, INFO, LEAK, NO_OPERATION, NOTHING, PIPE, STEPS,
-	build_cases)
+from pswap.cases import (BENCH, BENCH_MODE, CHECK_KO, CHECK_OK, ERROR, INFO, LEAK, NO_OPERATION, NOTHING, PIPE,
+	STEPS, STRATEGIES, build_cases)
+from pswap.disorder import disorder
 from pswap.i18n import t
 from pswap.run import run_program
-from pswap.stacks import parse_operations, replay
+from pswap.stacks import OPERATIONS, parse_operations, replay
 
 @dataclass
 class Result:
-	"""A run judged: PASS, FAIL, CRASH, TIMEOUT, LEAK or INFO (not counted)."""
+	"""A result: PASS, FAIL, CRASH, TIMEOUT, LEAK, MEMERR; WARN (to look at) and INFO are not counted."""
 	name: str
 	status: str
 	detail: str = ""
 	ms: int = 0
 	ops: int = None
-	points: int = None
+	# The level of a benchmark run: excellent, good, pass, or None.
+	level: str = None
 
 	@property
 	def suite(self):
@@ -34,13 +38,31 @@ class Result:
 
 	@property
 	def bad(self):
-		return self.status not in ("PASS", "INFO")
+		return self.status not in ("PASS", "INFO", "WARN")
 
 # valgrind before the program: the leaks and the memory errors make it end with 42.
 VALGRIND_OPTIONS = ("--leak-check=full", "--show-leak-kinds=definite,indirect",
 	"--errors-for-leak-kinds=definite,indirect", "--error-exitcode=42", "--quiet")
 # valgrind is slow: a run under it may take this many times longer.
 VALGRIND_SLOWER = 10
+
+# The complexity classes of the subject: their name, and the most the operations may grow from 100 to 500
+# numbers, as a power of n (n log n is about n^1.19 there, n√n n^1.5, n² n^2), with some room.
+CLASSES = {"n2": ("O(n²)", 2.3), "nsqrtn": ("O(n√n)", 1.75), "nlogn": ("O(n log n)", 1.45)}
+CLASS_OF = {"simple": "n2", "medium": "nsqrtn", "complex": "nlogn", "adaptive": "nlogn"}
+REGIME_CLASS = {"low": "n2", "medium": "nsqrtn", "high": "nlogn"}
+
+def steps_to_run(steps, checker, valgrind):
+	"""The steps that will run, in order."""
+	return [step for step in STEPS if (steps is None or step in steps) and (step != "leaks" or valgrind)
+		and (step != "checker" or checker is not None)
+		and (step != "complexity" or steps is None or "strategies" in steps)]
+
+def planned(cases, steps, checker, valgrind):
+	"""How many results the steps will give."""
+	programs = {"push_swap": True, "checker": checker is not None}
+	return sum(len(STRATEGIES) if step == "complexity" else
+		sum(1 for case in cases[step] if programs[case.program]) for step in steps_to_run(steps, checker, valgrind))
 
 def run_suite(program, checker=None, valgrind=None, seed=42, runs=10, timeout=10, steps=None, workers=None):
 	"""Run `program` (push_swap) and `checker` on the cases of `steps` (all of them by default).
@@ -51,6 +73,7 @@ def run_suite(program, checker=None, valgrind=None, seed=42, runs=10, timeout=10
 	cases = build_cases(seed, runs)
 	programs = {"push_swap": program, "checker": checker}
 	workers = workers or min(8, os.cpu_count() or 2)
+	strategy_results = []
 
 	def run_case(case):
 		target = programs[case.program]
@@ -63,20 +86,26 @@ def run_suite(program, checker=None, valgrind=None, seed=42, runs=10, timeout=10
 			operations, wrong = parse_operations(first.stdout)
 			if first.failed or first.timed_out or first.signal or wrong is not None:
 				return Result(case.name, "FAIL", t("push_swap gives no list of operations to check"), first.ms)
-			sorted_ = replay([int(arg) for arg in case.args], operations).sorted
+			sorted_ = replay(case.numbers, operations).sorted
 			case = replace(case, expects=CHECK_OK if sorted_ else CHECK_KO, stdin=first.stdout)
 		return judge(case, run_program(target, case.args, stdin=case.stdin, timeout=timeout), timeout)
 
 	with ThreadPoolExecutor(max_workers=workers) as pool:
-		for step in STEPS:
-			if (steps is not None and step not in steps) or (step == "leaks" and not valgrind):
+		for step in steps_to_run(steps, checker, valgrind):
+			if step == "complexity":
+				yield ("step", step)
+				yield ("plan", len(STRATEGIES))
+				yield from measure_complexity(strategy_results)
 				continue
 			todo = [case for case in cases[step] if programs[case.program] is not None]
 			if not todo:
 				continue
 			yield ("step", step)
 			yield ("plan", len(todo))
-			yield from pool.map(run_case, todo)
+			for result in pool.map(run_case, todo):
+				if step == "strategies":
+					strategy_results.append(result)
+				yield result
 
 def judge_all(program, **options):
 	"""The results only, in a list."""
@@ -112,8 +141,15 @@ def judge(case, run, timeout=10):
 		if run.stdout or run.stderr:
 			return result("FAIL", t("something printed with no argument: {output}", output=_short(run.stdout + run.stderr)))
 		return result("PASS", t("nothing printed"))
-	if "Error" in run.stderr or run.stdout.startswith("Error"):
+	if run.stderr.strip() == "Error" or run.stdout.startswith("Error"):
+		flags = [arg for arg in case.args if arg.startswith("--")]
+		if flags:
+			return result("FAIL", t("Error with {flags}: does push_swap know them?", flags=" ".join(flags)))
 		return result("FAIL", t("Error for valid numbers"))
+	if case.expects == BENCH_MODE:
+		return judge_bench_mode(case, run, result)
+	if run.stderr:
+		return result("FAIL", t("something on the standard error without --bench: {output}", output=_short(run.stderr)))
 	operations, wrong = parse_operations(run.stdout)
 	if wrong is not None:
 		return result("FAIL", t("line {line}: {found} is not an operation", line=wrong[0], found=repr(wrong[1])))
@@ -122,22 +158,100 @@ def judge(case, run, timeout=10):
 			return result("FAIL", t("{operations} on a sorted list: none expected",
 				operations=operations_text(len(operations))), ops=len(operations))
 		return result("PASS", t("no operation"), ops=0)
-	numbers = [int(arg) for arg in case.args]
+	numbers = case.numbers
 	end = replay(numbers, operations)
 	if not end.sorted:
 		return result("FAIL", t("not sorted after {operations}: a = {a}, b = {b}", operations=operations_text(end.count),
 			a=_stacks(end.a), b=_stacks(end.b)), ops=end.count)
 	if case.expects == BENCH:
-		points = scale.points(len(numbers), end.count)
-		if not points:
-			return result("FAIL", t("{operations}: 0 points (under {limit} for 1)", operations=operations_text(end.count),
-				limit=scale.needed(len(numbers), 1)), ops=end.count, points=0)
-		return result("PASS", t("{operations}: {points}/5", operations=operations_text(end.count), points=points),
-			ops=end.count, points=points)
-	if case.limit is not None and end.count > case.limit:
-		return result("FAIL", t("{operations}: {limit} at most", operations=operations_text(end.count), limit=case.limit),
-			ops=end.count)
+		level = scale.level(len(numbers), end.count)
+		if level is None:
+			return result("FAIL", t("{operations}: not validated (under {limit} to pass)",
+				operations=operations_text(end.count), limit=scale.needed(len(numbers), "pass")), ops=end.count)
+		return result("PASS", t("{operations}: {level}", operations=operations_text(end.count), level=t(level)),
+			ops=end.count, level=level)
 	return result("PASS", operations_text(end.count), ops=end.count)
+
+# In the report of --bench: the disorder in %, a complexity class, a number after the name of an operation.
+PERCENT = re.compile(r"(\d+(?:[.,](\d+))?)\s*%")
+CLASS = re.compile(r"O\s*\([^)]*\)")
+
+def classify(text):
+	"""The class a text like "O(n log n)" names: n2, nsqrtn, nlogn, or None."""
+	text = re.sub(r"[\s*·.]", "", text.lower())
+	if "log" in text:
+		return "nlogn"
+	if any(word in text for word in ("sqrt", "√", "^1,5", "^15", "^(3/2)", "^3/2", "15")):
+		return "nsqrtn"
+	if any(word in text for word in ("n²", "n^2", "n2", "nn")):
+		return "n2"
+	return None
+
+def judge_bench_mode(case, run, result):
+	"""--bench: the operations still sort, and the standard error gives what the subject asks, right."""
+	operations, wrong = parse_operations(run.stdout)
+	if wrong is not None:
+		return result("FAIL", t("line {line}: {found} is not an operation", line=wrong[0], found=repr(wrong[1])))
+	numbers = case.numbers
+	if not replay(numbers, operations).sorted:
+		return result("FAIL", t("not sorted with --bench"), ops=len(operations))
+	report = run.stderr
+	problems = []
+	ours = round(disorder(numbers) * 100, 2)
+	percent = PERCENT.search(report)
+	if percent is None:
+		problems.append(t("no disorder in %"))
+	elif len(percent.group(2) or "") != 2:
+		problems.append(t("the disorder needs two decimals: {found}", found=percent.group(0)))
+	elif abs(float(percent.group(1).replace(",", ".")) - ours) > 0.011:
+		problems.append(t("disorder {found}, Pushterator finds {ours:.2f}%", found=percent.group(0), ours=ours))
+	found_class = CLASS.search(report)
+	if found_class is None:
+		problems.append(t("no complexity class, like O(n log n)"))
+	if not re.search(rf"(?<!\d){len(operations)}(?!\d)", report):
+		problems.append(t("the total of {count} operations is missing", count=len(operations)))
+	missing, wrong_counts = [], []
+	for operation in OPERATIONS:
+		# "sa: 3", "[sa] 3", "sa = 3", or "3 sa".
+		match = (re.search(rf"(?<![a-z]){operation}(?![a-z])[^\w\n]{{0,4}}(\d+)", report)
+			or re.search(rf"(?<!\d)(\d+)[^\w\n]{{0,4}}(?<![a-z]){operation}(?![a-z])", report))
+		if match is None:
+			missing.append(operation)
+		elif int(match.group(1)) != operations.count(operation):
+			wrong_counts.append(t("{operation} {found} instead of {count}", operation=operation, found=match.group(1),
+				count=operations.count(operation)))
+	if missing:
+		problems.append(t("no count for {operations}", operations=" ".join(missing)))
+	problems += wrong_counts
+	if problems:
+		return result("FAIL", "; ".join(problems), ops=len(operations))
+	summary = t("disorder {disorder:.2f}%, {name}, {operations}: all given", disorder=ours, name=found_class.group(0),
+		operations=operations_text(len(operations)))
+	if case.regime is not None:
+		expected = REGIME_CLASS[case.regime]
+		said = classify(found_class.group(0))
+		if said != expected:
+			return result("WARN", t("{summary}, but {expected} is expected for a disorder of {disorder:.2f}%",
+				summary=summary, expected=CLASSES[expected][0], disorder=ours), ops=len(operations))
+	return result("PASS", summary, ops=len(operations))
+
+def measure_complexity(results):
+	"""For each strategy: how its operations grow from 100 to 500 random numbers, against its class."""
+	counts = {result.name: result.ops for result in results if not result.bad and result.ops}
+	for strategy in STRATEGIES:
+		name = f"complexity/{strategy}"
+		small, big = counts.get(f"strategy_{strategy}/random_100"), counts.get(f"strategy_{strategy}/random_500")
+		label, most = CLASSES[CLASS_OF[strategy]]
+		if not small or not big:
+			yield Result(name, "INFO", t("cannot be measured: a run of 100 or 500 numbers failed"))
+			continue
+		power = math.log(big / small) / math.log(5)
+		growth = t("{small} then {big} operations for 100 then 500 numbers: about n^{power:.2f}", small=small, big=big,
+			power=power)
+		if power > most:
+			yield Result(name, "WARN", t("{growth}, more than {label}", growth=growth, label=label))
+		else:
+			yield Result(name, "PASS", t("{growth}, within {label}", growth=growth, label=label))
 
 def _judge_checker(run, result, word):
 	if run.stdout == f"{word}\n" and not run.stderr:
@@ -206,7 +320,7 @@ def _describe(case, run):
 		return t("prints {output}", output=_short(run.stdout, 30))
 	try:
 		# "3 2 1" in one string: its numbers.
-		numbers = [int(word) for arg in case.args for word in arg.split()]
+		numbers = [int(word) for arg in case.args if not arg.startswith("--") for word in arg.split()]
 	except ValueError:
 		return operations_text(len(operations))
 	end = replay(numbers, operations)
