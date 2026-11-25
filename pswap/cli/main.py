@@ -34,9 +34,11 @@ def parse_args(argv):
 	parser.add_argument("--no-valgrind", action="store_true", help="no leak check")
 	parser.add_argument("--no-norm", action="store_true", help="no norminette")
 	parser.add_argument("--only", metavar="STEPS", help="only these steps, comma separated: " + ",".join(STEPS))
+	parser.add_argument("--visualize", action="store_true", help="build push_swap and open the visualizer at once")
+	parser.add_argument("--size", type=int, default=100, help="the numbers of the visualizer at first (default: 100)")
 	args = parser.parse_args(argv)
-	if args.runs < 1 or args.timeout <= 0:
-		parser.error("--runs and --timeout must be positive")
+	if args.runs < 1 or args.timeout <= 0 or args.size < 1:
+		parser.error("--runs, --timeout and --size must be positive")
 	if args.only:
 		args.only = tuple(step.strip() for step in args.only.split(",") if step.strip())
 		unknown = [step for step in args.only if step not in STEPS]
@@ -65,6 +67,9 @@ def main(argv=None):
 	args = parse_args(sys.argv[1:] if argv is None else argv)
 	choose_language(args)
 	import pswap.cli  # noqa: F401  (puts vendor/ in Python's path)
+	if args.visualize:
+		from pswap.cli.visualizer import run_visualizer
+		return run_visualizer(args)
 	headless = args.plain or args.json or args.stream or not sys.stdout.isatty()
 	if not headless:
 		from pswap.cli.tui import run_app

@@ -71,7 +71,8 @@ The levels of the benchmarks, for the worst run:
 
 ## The visualizer
 
-`v` after a run plays the worst run of the benchmark of 100 with your push_swap. The stacks a and b are drawn
+`v` after a run plays the worst run of the benchmark of 100 with your push_swap;
+`./pushterator ../push_swap --visualize` opens it at once (42pal opens it this way, with `v` in its results). The stacks a and b are drawn
 as columns of bars, two numbers a line, each as long as its rank; the numbers the last operation moved shine.
 On the side: the operation now, the last ones, the count of each, and a recap: the time push_swap took and
 its operations, the operations per number and their level, the strategy and class push_swap gives itself with
@@ -99,6 +100,7 @@ its operations, the operations per number and their level, the strategy and clas
 | `--only STEPS` | only these steps, comma separated: `errors,sorted,small,random,bench,checker,leaks,info` |
 | `--no-valgrind`, `--no-norm` | skip the leaks, the norm |
 | `--lang en\|fr` | the language; by default the one of 42pal (`~/.42pal/settings.json`), else English |
+| `--visualize` | build push_swap and open the visualizer at once (`--size N`: its numbers at first, 100 by default) |
 | `--json FILE` | the results in JSON |
 | `--stream` | each event on a line of JSON, as it comes |
 

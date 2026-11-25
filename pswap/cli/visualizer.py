@@ -14,7 +14,7 @@ import random
 
 from rich.text import Text
 from textual import work
-from textual.app import ComposeResult
+from textual.app import App, ComposeResult
 from textual.containers import Horizontal
 from textual.screen import Screen
 from textual.widgets import Static
@@ -124,8 +124,10 @@ class VisualizerScreen(Screen):
 		("escape", "back", "Back"),
 	]
 
-	def __init__(self, program, numbers, timeout=30):
+	def __init__(self, program, numbers, timeout=30, leave=False):
 		super().__init__()
+		# leave: Esc leaves the app (the visualizer alone, opened by 42pal).
+		self.leave = leave
 		self.program = program
 		self.numbers = list(numbers)
 		self.timeout = timeout
@@ -302,7 +304,10 @@ class VisualizerScreen(Screen):
 		self.load()
 
 	def action_back(self):
-		self.app.pop_screen()
+		if self.leave:
+			self.app.exit()
+		else:
+			self.app.pop_screen()
 
 	def on_resize(self, event):
 		self.draw()
@@ -393,3 +398,53 @@ class VisualizerScreen(Screen):
 		elif not self.playing:
 			text.append(t("paused"), style="dim")
 		return text
+
+
+def prepare(folder):
+	"""push_swap built on a copy of `folder`: (the copy, the program or None, why not or None)."""
+	from pswap.project import Workspace
+	workspace = Workspace(folder)
+	status, output = workspace.make()
+	program = workspace.program("push_swap")
+	if program is None:
+		why = t("make does not build push_swap: the tests cannot run.")
+		tail = "\n".join(output.strip().splitlines()[-12:])
+		return workspace, None, why + ("\n" + tail if status != 0 and tail else "")
+	return workspace, program, None
+
+class VisualizerApp(App):
+	"""The visualizer alone, full screen: ./pushterator <folder> --visualize. Esc leaves."""
+
+	CSS_PATH = "tui.tcss"
+	ENABLE_COMMAND_PALETTE = False
+	TITLE = "pushterator"
+	BINDINGS = [("ctrl+c", "quit", "Quit"), ("ctrl+q", "quit", "Quit")]
+
+	def __init__(self, program, numbers):
+		super().__init__()
+		self.program = program
+		self.numbers = numbers
+
+	def on_mount(self):
+		self.push_screen(VisualizerScreen(self.program, self.numbers, leave=True))
+
+def run_visualizer(args):
+	"""Build push_swap on a copy of the folder, then the visualizer; return the exit code."""
+	from pathlib import Path
+
+	from rich.console import Console
+	console = Console(highlight=False)
+	folder = Path(args.folder).expanduser() if args.folder else Path.cwd()
+	if not folder.is_dir():
+		Console(stderr=True).print(t("Folder not found: {path}", path=folder), markup=False)
+		return 2
+	console.print(t("Building push_swap…"), style="#fbbf24")
+	workspace, program, error = prepare(folder.resolve())
+	try:
+		if program is None:
+			console.print(error, markup=False)
+			return 1
+		VisualizerApp(program, random.sample(range(-10000, 10000), args.size)).run()
+		return 0
+	finally:
+		workspace.cleanup()

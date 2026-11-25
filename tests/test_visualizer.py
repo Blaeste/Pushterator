@@ -153,3 +153,49 @@ class TestTheScreen(unittest.TestCase):
 
 if __name__ == "__main__":
 	unittest.main()
+
+class TestTheVisualizerAlone(unittest.TestCase):
+	"""./pushterator <folder> --visualize: push_swap built on a copy, then the visualizer at once (for 42pal)."""
+
+	def setUp(self):
+		folder = tempfile.TemporaryDirectory()
+		self.addCleanup(folder.cleanup)
+		self.folder = Path(folder.name)
+
+	def test_built_on_a_copy(self):
+		from pswap.cli.visualizer import prepare
+		from tests.test_engine import make_fake_project
+		project = make_fake_project(self.folder)
+		workspace, program, error = prepare(project)
+		self.addCleanup(workspace.cleanup)
+		self.assertIsNone(error)
+		self.assertTrue(program.is_file())
+		self.assertNotEqual(program.parent, project)
+
+	def test_a_project_that_does_not_build(self):
+		from pswap.cli.visualizer import prepare
+		from tests.test_engine import make_fake_project
+		project = make_fake_project(self.folder)
+		(project / "fake.py").unlink()
+		workspace, program, error = prepare(project)
+		self.addCleanup(workspace.cleanup)
+		self.assertIsNone(program)
+		self.assertIn("push_swap", error)
+
+	@screen_test
+	async def test_escape_leaves_the_app(self):
+		from pswap.cli.visualizer import VisualizerApp
+		app = VisualizerApp(make_push_swap(self.folder), [3, 1, 2])
+		app.animation_level = "none"
+		async with app.run_test(size=(120, 40)) as pilot:
+			await pilot.pause(0.3)
+			self.assertIsInstance(app.screen, VisualizerScreen)
+			await pilot.press("escape")
+			await pilot.pause()
+		self.assertFalse(app.is_running)
+
+	def test_a_folder_that_does_not_exist(self):
+		import subprocess
+		launcher = Path(__file__).resolve().parent.parent / "pushterator"
+		done = subprocess.run([str(launcher), str(self.folder / "nothing"), "--visualize"], capture_output=True, text=True)
+		self.assertEqual(done.returncode, 2)
