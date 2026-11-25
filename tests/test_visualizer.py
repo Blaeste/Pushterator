@@ -89,6 +89,34 @@ class TestTheScreen(unittest.TestCase):
 			self.assertIn("0.00%", rendered(screen.query_one("#viz-now")))
 
 	@screen_test
+	async def test_the_recap_of_the_run(self):
+		app = self.app()
+		async with app.run_test(size=(120, 44)) as pilot:
+			screen = await self.open(pilot, list(range(100, 0, -1)))
+			for _ in range(100):
+				await pilot.pause(0.05)
+				if screen.reported is not None:
+					break
+			now = rendered(screen.query_one("#viz-now"))
+			total = len(screen.operations)
+			self.assertIn(" ms", now)
+			self.assertIn(f"{total} ", now)
+			self.assertIn(f"{total / 100:.1f}", now)
+			# The level of the subject, for 100 numbers.
+			self.assertIn("good", now)
+			# What push_swap says of itself with --bench.
+			self.assertIn("O(n log n)", now)
+			self.assertIn("0:00", now)
+			self.assertIn("100.00%", now)
+			await pilot.press("right", "right", "right")
+			from pswap.stacks import Stacks
+			stacks, most = Stacks(screen.numbers), 0
+			for operation in screen.operations[:3]:
+				stacks.apply(operation)
+				most = max(most, len(stacks.b))
+			self.assertEqual(screen.b_most, most)
+
+	@screen_test
 	async def test_another_strategy_on_the_same_numbers(self):
 		app = self.app()
 		async with app.run_test(size=(120, 40)) as pilot:

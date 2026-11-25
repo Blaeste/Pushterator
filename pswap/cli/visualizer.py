@@ -19,6 +19,9 @@ from textual.containers import Horizontal
 from textual.screen import Screen
 from textual.widgets import Static
 
+import re
+
+from pswap import scale
 from pswap.disorder import disorder, with_disorder
 from pswap.i18n import N_, t
 from pswap.run import run_program
@@ -89,6 +92,11 @@ def draw_column(ranks, size, width, height, lit=()):
 		lines.append(line)
 	return lines
 
+def _clock(seconds):
+	"""Seconds as m:ss."""
+	seconds = int(seconds)
+	return f"{seconds // 60}:{seconds % 60:02d}"
+
 def _moved(operation):
 	"""The places in a and in b of the numbers an operation moved: the top ones, or the bottom one for rra."""
 	a = {"sa": {0, 1}, "ss": {0, 1}, "pa": {0}, "ra": {-1}, "rr": {-1}, "rra": {0}, "rrr": {0}}.get(operation, set())
@@ -134,6 +142,10 @@ class VisualizerScreen(Screen):
 		self.start_disorder = disorder(self.numbers)
 		self.target = None
 		self.rng = random.Random()
+		# The recap: the time push_swap took, what it says of itself with --bench, the most numbers b held.
+		self.run_ms = None
+		self.reported = None
+		self.b_most = 0
 
 	def compose(self) -> ComposeResult:
 		yield Static(id="viz-header")
@@ -169,9 +181,27 @@ class VisualizerScreen(Screen):
 			error = t("push_swap says Error")
 		else:
 			error = None
-		self.app.call_from_thread(self.loaded, operations, error)
+		self.app.call_from_thread(self.loaded, operations, error, run.ms)
+		# What push_swap says of itself with --bench, when it knows it.
+		reported = ""
+		if error is None:
+			bench = run_program(self.program, ["--bench", *args], timeout=self.timeout)
+			found_class = re.search(r"O\s*\([^)]*\)", bench.stderr)
+			strategy = re.search(r"strateg\w*\s*[:=]?\s*([^\n]*)", bench.stderr, re.IGNORECASE)
+			name = strategy.group(1) if strategy else ""
+			if found_class:
+				# The name without the class, nor what was around it: "adaptive (O(n log n))", "simple / O(n^2)".
+				name = re.sub(r"\(\s*\)", "", name.replace(found_class.group(0), "")).strip(" /-·,:")
+				reported = (name + " " if name else "") + found_class.group(0)
+		self.app.call_from_thread(self.got_report, reported)
 
-	def loaded(self, operations, error):
+	def got_report(self, reported):
+		self.reported = reported
+		self.draw()
+
+	def loaded(self, operations, error, ms=None):
+		self.run_ms = ms
+		self.reported = None
 		self.error = error
 		self.operations = operations
 		self.ranks = {number: rank for rank, number in enumerate(sorted(self.numbers))}
@@ -194,6 +224,7 @@ class VisualizerScreen(Screen):
 		for operation in self.operations[self.index:self.index + count]:
 			self.stacks.apply(operation)
 			self.counts[operation] += 1
+			self.b_most = max(self.b_most, len(self.stacks.b))
 		self.index = min(len(self.operations), self.index + count)
 
 	def action_play(self):
@@ -216,6 +247,7 @@ class VisualizerScreen(Screen):
 			self.stacks = Stacks(self.numbers)
 			self.counts = dict.fromkeys(OPERATIONS, 0)
 			self.index = 0
+			self.b_most = 0
 			self.forward(target)
 		self.draw()
 
@@ -226,6 +258,7 @@ class VisualizerScreen(Screen):
 	def action_restart(self):
 		self.stacks = Stacks(self.numbers)
 		self.counts = dict.fromkeys(OPERATIONS, 0)
+		self.b_most = 0
 		self.index = 0
 		self.budget = 0.0
 		self.playing = False
@@ -258,6 +291,9 @@ class VisualizerScreen(Screen):
 
 	def reload(self):
 		self.operations = None
+		self.reported = None
+		self.run_ms = None
+		self.b_most = 0
 		self.playing = False
 		self.stacks = Stacks(self.numbers)
 		self.counts = dict.fromkeys(OPERATIONS, 0)
@@ -300,6 +336,34 @@ class VisualizerScreen(Screen):
 			widget.update(text)
 		now.update(self.side(last))
 
+	def recap(self, total):
+		"""The recap: push_swap, per number and its level, what it says of itself, the playback, the disorder, the stacks."""
+		size = len(self.numbers)
+		rows = []
+		ms = t("{ms} ms", ms=self.run_ms) if self.run_ms is not None else "…"
+		rows.append((t("push_swap"), Text(f"{ms} · {t('{count} operations', count=total)}", style="#e0e7ff")))
+		per = Text(f"{total / max(size, 1):.1f}", style="#e0e7ff")
+		if size in scale.LEVELS:
+			level = scale.level(size, total)
+			from pswap.cli.display import LEVEL_STYLES
+			per.append(" · ")
+			per.append(t(level) if level else t("not validated"), style=LEVEL_STYLES[level])
+		rows.append((t("per number"), per))
+		if self.reported:
+			rows.append((t("says"), Text(self.reported, style="#c4b5fd")))
+		speed = SPEEDS[self.speed]
+		rows.append((t("playback"), Text(f"{_clock(self.index / speed)} / {_clock(total / speed)}", style="#e0e7ff")))
+		rows.append((t("disorder"), Text(f"{self.start_disorder * 100:.2f}% → {disorder(list(self.stacks.a)) * 100:.2f}%",
+			style="#e0e7ff")))
+		rows.append((t("stacks"), Text(t("a {a} · b {b} · b at most {most}", a=len(self.stacks.a), b=len(self.stacks.b),
+			most=self.b_most), style="#e0e7ff")))
+		text = Text()
+		for label, value in rows:
+			text.append(f"{label:11}", style="#6b7280")
+			text.append_text(value)
+			text.append("\n")
+		return text
+
 	def side(self, last):
 		"""The side panel: the operation now, the progress, the last ones, the count of each, the disorder of a."""
 		total = len(self.operations)
@@ -320,9 +384,9 @@ class VisualizerScreen(Screen):
 			text.append(f"{operation:4}", style=family_color(operation))
 			text.append(f"{count:6} ", style="#e0e7ff" if count else "#4b5563")
 			text.append("▇" * round(10 * count / most) + "\n", style=family_color(operation))
-		text.append("\n" + t("disorder of a: {disorder:.2f}%", disorder=disorder(list(self.stacks.a)) * 100) + "\n",
-			style="#9ca3af")
-		text.append(t("a: {a} · b: {b}", a=len(self.stacks.a), b=len(self.stacks.b)) + "\n", style="#9ca3af")
+		text.append("\n")
+		text.append_text(self.recap(total))
+		text.append("\n")
 		if self.index == total and not self.error:
 			text.append("✓ " + t("sorted") if self.stacks.sorted else "✗ " + t("not sorted"),
 				style="bold green" if self.stacks.sorted else "bold red")

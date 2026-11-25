@@ -172,7 +172,7 @@ VisualizerScreen {
 }
 
 #viz-now {
-	width: 34;
+	width: 40;
 	height: 100%;
 	border: round #2a2f3a;
 	border-title-color: #a5b4fc;

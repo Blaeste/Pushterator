@@ -73,7 +73,9 @@ The levels of the benchmarks, for the worst run:
 
 `v` after a run plays the worst run of the benchmark of 100 with your push_swap. The stacks a and b are drawn
 as columns of bars, two numbers a line, each as long as its rank; the numbers the last operation moved shine.
-On the side: the operation now, the last ones, the count of each, and the disorder of a as it falls.
+On the side: the operation now, the last ones, the count of each, and a recap: the time push_swap took and
+its operations, the operations per number and their level, the strategy and class push_swap gives itself with
+`--bench`, the time of the playback, the disorder at the start and now, and the most numbers b held.
 
 | Key | Effect |
 |---|---|
