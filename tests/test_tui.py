@@ -110,6 +110,24 @@ class TestTheRun(TuiTestCase):
 			await pilot.pause()
 			self.assertIsInstance(app.screen, HomeScreen)
 
+class TestTheVisualizer(TuiTestCase):
+
+	@screen_test
+	async def test_v_shows_the_worst_benchmark_of_100(self):
+		from pswap.cli.visualizer import VisualizerScreen
+		app = self.app(folder=self.project)
+		async with app.run_test(size=(110, 40)) as pilot:
+			run = await self.wait_report(pilot)
+			await pilot.press("v")
+			await self.wait(pilot, lambda: isinstance(app.screen, VisualizerScreen) and app.screen.operations, "the play")
+			viz = app.screen
+			self.assertEqual(len(viz.numbers), 100)
+			worst = max((r for r in run.report.results if r.name.startswith("bench_100/")), key=lambda r: r.ops)
+			self.assertEqual(len(viz.operations), worst.ops)
+			await pilot.press("escape")
+			await pilot.pause()
+			self.assertIs(app.screen, run)
+
 class TestLive(TuiTestCase):
 
 	@screen_test

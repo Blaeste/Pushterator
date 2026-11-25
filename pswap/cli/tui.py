@@ -19,7 +19,10 @@ from textual.suggester import Suggester
 from textual.widgets import Input, OptionList, RichLog, Static
 from textual.widgets.option_list import Option
 
+import random
+
 from pswap import scale
+from pswap.cases import build_cases
 from pswap.cli import display
 from pswap.cli.display import Progress, report_lines, short_path
 from pswap.engine import test_project
@@ -316,6 +319,7 @@ class RunScreen(Screen):
 
 	BINDINGS = [
 		("r", "again", "Run again"),
+		("v", "visualize", "Visualizer"),
 		("f", "back", "Another folder"),
 		("escape", "back", "Back"),
 		("ctrl+shift+c", "screen.copy_text", "Copy"),
@@ -340,8 +344,8 @@ class RunScreen(Screen):
 			yield RichLog(id="log", wrap=True, min_width=0, markup=False, highlight=False)
 			yield BenchPanel(id="bench")
 		yield Static(id="activity")
-		yield Static(hints([("r", N_("run again")), ("esc", N_("another folder")), ("ctrl+q", N_("quit"))]),
-			id="run-hints")
+		yield Static(hints([("r", N_("run again")), ("v", N_("visualize")), ("esc", N_("another folder")),
+			("ctrl+q", N_("quit"))]), id="run-hints")
 
 	def on_mount(self):
 		self.query_one("#header", Static).border_title = " 42pal · pushterator "
@@ -438,6 +442,10 @@ class RunScreen(Screen):
 		if not self.busy:
 			self.app.pop_screen()
 
+	def action_visualize(self):
+		if not self.busy:
+			self.app.visualize(self.report)
+
 class PushteratorApp(App):
 	"""Pushterator in full screen: the folder, then the run.
 
@@ -460,6 +468,8 @@ class PushteratorApp(App):
 		self.settings = settings
 		self.runner = run or self.real_run
 		self.last_report = None
+		# The copies where push_swap was built: kept for the visualizer, removed at the end.
+		self.workspaces = []
 
 	def on_mount(self):
 		self.push_screen(HomeScreen(self.projects_root, last_project(self.settings)))
@@ -467,7 +477,35 @@ class PushteratorApp(App):
 			self.start_run(Path(self.folder).expanduser().resolve())
 
 	def real_run(self, folder, on_event):
-		return test_project(folder, on_event=on_event, **self.options)
+		self.clean_workspaces()
+		report = test_project(folder, on_event=on_event, keep=True, **self.options)
+		if report.workspace is not None:
+			self.workspaces.append(report.workspace)
+		return report
+
+	def clean_workspaces(self):
+		while self.workspaces:
+			self.workspaces.pop().cleanup()
+
+	def on_unmount(self):
+		self.clean_workspaces()
+
+	def visualize(self, report):
+		"""The visualizer on the worst run of the benchmark of 100, with the push_swap built (or 100 numbers)."""
+		from pswap.cli.visualizer import VisualizerScreen
+		workspace = getattr(report, "workspace", None)
+		program = workspace.program("push_swap") if workspace is not None else None
+		if program is None:
+			self.notify(t("The visualizer needs push_swap built: run the tests first."), severity="warning")
+			return
+		runs = [result for result in report.results if result.suite == "bench_100" and result.ops is not None]
+		if runs:
+			worst = max(runs, key=lambda result: result.ops)
+			cases = build_cases(report.seed, self.options.get("runs", 10))["bench"]
+			numbers = [int(arg) for arg in next(case.args for case in cases if case.name == worst.name)]
+		else:
+			numbers = random.Random(report.seed).sample(range(-10000, 10000), 100)
+		self.push_screen(VisualizerScreen(program, numbers))
 
 	def start_run(self, folder):
 		remember_project(folder, self.settings)
