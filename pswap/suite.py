@@ -7,11 +7,13 @@ cases.
 """
 
 import os
+import re
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from pswap import scale
-from pswap.cases import BENCH, ERROR, INFO, NO_OPERATION, NOTHING, STEPS, build_cases
+from pswap.cases import (BENCH, CHECK_KO, CHECK_OK, ERROR, INFO, LEAK, NO_OPERATION, NOTHING, PIPE, STEPS,
+	build_cases)
 from pswap.run import run_program
 from pswap.stacks import parse_operations, replay
 
@@ -33,18 +35,47 @@ class Result:
 	def bad(self):
 		return self.status not in ("PASS", "INFO")
 
-def run_suite(program, seed=42, runs=10, timeout=10, steps=None, workers=None):
-	"""Run `program` on the cases of `steps` (all of them by default)."""
+# valgrind before the program: the leaks and the memory errors make it end with 42.
+VALGRIND_OPTIONS = ("--leak-check=full", "--show-leak-kinds=definite,indirect",
+	"--errors-for-leak-kinds=definite,indirect", "--error-exitcode=42", "--quiet")
+# valgrind is slow: a run under it may take this many times longer.
+VALGRIND_SLOWER = 10
+
+def run_suite(program, checker=None, valgrind=None, seed=42, runs=10, timeout=10, steps=None, workers=None):
+	"""Run `program` (push_swap) and `checker` on the cases of `steps` (all of them by default).
+
+	The steps of checker are left out without a checker; the leaks without
+	valgrind (its command, like "valgrind").
+	"""
 	cases = build_cases(seed, runs)
+	programs = {"push_swap": program, "checker": checker}
 	workers = workers or min(8, os.cpu_count() or 2)
+
+	def run_case(case):
+		target = programs[case.program]
+		if case.expects == LEAK:
+			run = run_program(target, case.args, stdin=case.stdin, timeout=timeout * VALGRIND_SLOWER,
+				prefix=(valgrind, *VALGRIND_OPTIONS))
+			return judge_leak(case, run, timeout * VALGRIND_SLOWER)
+		if case.expects == PIPE:
+			first = run_program(program, case.args, timeout=timeout)
+			operations, wrong = parse_operations(first.stdout)
+			if first.failed or first.timed_out or first.signal or wrong is not None:
+				return Result(case.name, "FAIL", "push_swap gives no list of operations to check", first.ms)
+			sorted_ = replay([int(arg) for arg in case.args], operations).sorted
+			case = replace(case, expects=CHECK_OK if sorted_ else CHECK_KO, stdin=first.stdout)
+		return judge(case, run_program(target, case.args, stdin=case.stdin, timeout=timeout), timeout)
+
 	with ThreadPoolExecutor(max_workers=workers) as pool:
 		for step in STEPS:
-			if steps is not None and step not in steps:
+			if (steps is not None and step not in steps) or (step == "leaks" and not valgrind):
+				continue
+			todo = [case for case in cases[step] if programs[case.program] is not None]
+			if not todo:
 				continue
 			yield ("step", step)
-			yield ("plan", len(cases[step]))
-			yield from pool.map(lambda case: judge(case, run_program(program, case.args, timeout=timeout), timeout),
-				cases[step])
+			yield ("plan", len(todo))
+			yield from pool.map(run_case, todo)
 
 def judge_all(program, **options):
 	"""The results only, in a list."""
@@ -71,6 +102,8 @@ def judge(case, run, timeout=10):
 		return result("INFO", _describe(case, run))
 	if case.expects == ERROR:
 		return _judge_error(run, result)
+	if case.expects in (CHECK_OK, CHECK_KO):
+		return _judge_checker(run, result, "OK" if case.expects == CHECK_OK else "KO")
 	if case.expects == NOTHING:
 		if run.stdout or run.stderr:
 			return result("FAIL", f"something printed with no argument: {_short(run.stdout + run.stderr)}")
@@ -98,6 +131,41 @@ def judge(case, run, timeout=10):
 	if case.limit is not None and end.count > case.limit:
 		return result("FAIL", f"{end.count} operations: {case.limit} at most", ops=end.count)
 	return result("PASS", f"{end.count} operations", ops=end.count)
+
+def _judge_checker(run, result, word):
+	if run.stdout == f"{word}\n" and not run.stderr:
+		return result("PASS", word)
+	other = "KO" if word == "OK" else "OK"
+	if run.stdout.strip() == other:
+		return result("FAIL", f"{word} expected, the checker says {other}")
+	if run.stdout.strip() == word:
+		return result("FAIL", f"{word} without its newline" if not run.stderr else f"{word}, but something on the standard error")
+	return result("FAIL", f"{word} expected: standard output {_short(run.stdout)}, standard error {_short(run.stderr)}")
+
+# What valgrind says: a block lost, or a memory error.
+LOST = re.compile(r"([\d,]+) (?:\([^)]*\) )?bytes in ([\d,]+) blocks are (definitely|indirectly) lost")
+MEMORY_ERROR = re.compile(r"(Invalid (?:read|write) of size \d+|Invalid free\(\)|Mismatched free\(\)"
+	r"|Conditional jump or move depends on uninitialised value\(s\)|Use of uninitialised value[^\n]*)")
+
+def judge_leak(case, run, timeout):
+	"""A run under valgrind: no leak and no memory error."""
+	result = lambda status, detail="": Result(case.name, status, detail, run.ms)  # noqa: E731
+	if run.failed:
+		return result("CRASH", f"could not start: {run.failed}")
+	if run.timed_out:
+		return result("TIMEOUT", f"more than {timeout} s under valgrind")
+	if run.signal:
+		return result("CRASH", run.signal)
+	if run.code != 42:
+		return result("PASS", "no leak")
+	error = MEMORY_ERROR.search(run.stderr)
+	if error:
+		return result("MEMERR", error.group(1))
+	lost = [(int(size.replace(",", "")), int(blocks.replace(",", ""))) for size, blocks, _ in LOST.findall(run.stderr)]
+	if lost:
+		return result("LEAK", f"{sum(s for s, _ in lost)} bytes lost in {sum(b for _, b in lost)} blocks")
+	lines = [line.split("== ", 1)[-1] for line in run.stderr.splitlines() if line.startswith("==")]
+	return result("MEMERR", " ".join(lines[:2]) or "valgrind found an error")
 
 def _judge_error(run, result):
 	if run.stderr == "Error\n" and not run.stdout:
