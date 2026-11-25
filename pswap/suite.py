@@ -173,7 +173,9 @@ def judge_leak(case, run, timeout):
 	error = MEMORY_ERROR.search(run.stderr)
 	if error:
 		place = WHERE.search(run.stderr, error.end())
-		return result("MEMERR", error.group(1) + (f" · {place.group(1)}" if place else ""))
+		# Without -g, valgrind gives the program instead of the line: its path in the copy says nothing.
+		where = re.sub(r" \(in [^)]*\)$", "", place.group(1)) if place else ""
+		return result("MEMERR", error.group(1) + (f" · {where}" if where else ""))
 	lost = [(int(size.replace(",", "")), int(blocks.replace(",", ""))) for size, blocks, _ in LOST.findall(run.stderr)]
 	if lost:
 		return result("LEAK", t("{bytes} bytes lost in {blocks} blocks", bytes=sum(s for s, _ in lost),
