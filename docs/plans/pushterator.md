@@ -34,6 +34,8 @@ Un testeur de **push_swap**, autonome, avec l'interface de 42pal : le logo 42PAL
 
 Chaque étape en TDD, puis les tests utilisateur.
 
+**Avancement (2026-11-25)** : les étapes 1 à 11 sont faites, en local (rien de créé ni de poussé sur GitHub). Essai réel sur le push_swap de l'utilisateur : 5/5 et 5/5, `gcc` au lieu de `cc`, une valeur non initialisée vue par valgrind. Reste l'étape 12 (42pal), après la création du dépôt.
+
 1. **Squelette** : lanceur, paquet, `vendor/`, `--version`, tests. *Vérif* : `python3 -m unittest`.
 2. **Le checker interne** : les 11 opérations, lire une sortie, dire si c'est trié. *Vérif* : tests.
 3. **Lancer push_swap** : timeout, sortie, erreur, signal ; les cas d'erreur, déjà triés, petits, aléatoires. *Vérif* : tests avec de faux push_swap.

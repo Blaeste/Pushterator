@@ -28,6 +28,18 @@ SUITES = {
 	"leaks": N_("leaks (valgrind)"),
 }
 
+# What the tests are doing, in the counter.
+PHASES = {
+	"errors": N_("errors"),
+	"sorted": N_("already sorted"),
+	"small": N_("small lists"),
+	"random": N_("random sizes"),
+	"bench": N_("benchmarks"),
+	"checker": N_("checker (bonus)"),
+	"leaks": N_("leaks (valgrind)"),
+	"info": N_("undefined cases"),
+}
+
 ACCENT = "bold #a5b4fc"
 
 def short_path(path):
@@ -199,5 +211,5 @@ class Progress:
 			filled = round(24 * self.done / self.total) if self.total else 0
 			bar = "━" * filled + "─" * (24 - filled)
 			return t("{name} · {phase} · tests {done}/{total} {bar} {bad} KO", name=name,
-				phase=t(SUITES.get(self.phase, self.phase)), done=self.done, total=self.total, bar=bar, bad=self.bad)
+				phase=t(PHASES.get(self.phase, self.phase)), done=self.done, total=self.total, bar=bar, bad=self.bad)
 		return t("{name} is starting…", name=name)

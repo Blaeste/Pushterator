@@ -47,6 +47,8 @@ class TestLeaks(unittest.TestCase):
 		results = self.results("use_after_free")
 		self.assertEqual({r.status for r in results}, {"MEMERR"})
 		self.assertIn("Invalid read", results[0].detail)
+		# Where: the function and the line, from the debug information (-g).
+		self.assertIn("main (use_after_free.c:", results[0].detail)
 
 	def test_no_valgrind_no_step(self):
 		self.assertEqual(judge_all(self.program("clean"), seed=1, runs=1, steps=("leaks",)), [])

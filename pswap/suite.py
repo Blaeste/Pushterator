@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 from pswap import scale
 from pswap.cases import (BENCH, CHECK_KO, CHECK_OK, ERROR, INFO, LEAK, NO_OPERATION, NOTHING, PIPE, STEPS,
 	build_cases)
+from pswap.i18n import t
 from pswap.run import run_program
 from pswap.stacks import parse_operations, replay
 
@@ -61,7 +62,7 @@ def run_suite(program, checker=None, valgrind=None, seed=42, runs=10, timeout=10
 			first = run_program(program, case.args, timeout=timeout)
 			operations, wrong = parse_operations(first.stdout)
 			if first.failed or first.timed_out or first.signal or wrong is not None:
-				return Result(case.name, "FAIL", "push_swap gives no list of operations to check", first.ms)
+				return Result(case.name, "FAIL", t("push_swap gives no list of operations to check"), first.ms)
 			sorted_ = replay([int(arg) for arg in case.args], operations).sorted
 			case = replace(case, expects=CHECK_OK if sorted_ else CHECK_KO, stdin=first.stdout)
 		return judge(case, run_program(target, case.args, stdin=case.stdin, timeout=timeout), timeout)
@@ -82,7 +83,7 @@ def judge_all(program, **options):
 	return [event for event in run_suite(program, **options) if isinstance(event, Result)]
 
 def operations_text(count):
-	return "1 operation" if count == 1 else f"{count} operations"
+	return t("1 operation") if count == 1 else t("{count} operations", count=count)
 
 def _short(text, length=60):
 	text = text.strip()
@@ -96,9 +97,9 @@ def judge(case, run, timeout=10):
 	"""The Result of `run` for `case`."""
 	result = lambda status, detail="", **more: Result(case.name, status, detail, run.ms, **more)  # noqa: E731
 	if run.failed:
-		return result("CRASH", f"could not start: {run.failed}")
+		return result("CRASH", t("could not start: {error}", error=run.failed))
 	if run.timed_out:
-		return result("TIMEOUT", f"more than {timeout} s")
+		return result("TIMEOUT", t("more than {seconds} s", seconds=timeout))
 	if run.signal:
 		return result("CRASH", run.signal)
 	if case.expects == INFO:
@@ -109,30 +110,33 @@ def judge(case, run, timeout=10):
 		return _judge_checker(run, result, "OK" if case.expects == CHECK_OK else "KO")
 	if case.expects == NOTHING:
 		if run.stdout or run.stderr:
-			return result("FAIL", f"something printed with no argument: {_short(run.stdout + run.stderr)}")
-		return result("PASS", "nothing printed")
+			return result("FAIL", t("something printed with no argument: {output}", output=_short(run.stdout + run.stderr)))
+		return result("PASS", t("nothing printed"))
 	if "Error" in run.stderr or run.stdout.startswith("Error"):
-		return result("FAIL", "Error for valid numbers")
+		return result("FAIL", t("Error for valid numbers"))
 	operations, wrong = parse_operations(run.stdout)
 	if wrong is not None:
-		return result("FAIL", f"line {wrong[0]}: {wrong[1]!r} is not an operation")
+		return result("FAIL", t("line {line}: {found} is not an operation", line=wrong[0], found=repr(wrong[1])))
 	if case.expects == NO_OPERATION:
 		if operations:
-			return result("FAIL", f"{len(operations)} operations on a sorted list: none expected", ops=len(operations))
-		return result("PASS", "no operation", ops=0)
+			return result("FAIL", t("{operations} on a sorted list: none expected",
+				operations=operations_text(len(operations))), ops=len(operations))
+		return result("PASS", t("no operation"), ops=0)
 	numbers = [int(arg) for arg in case.args]
 	end = replay(numbers, operations)
 	if not end.sorted:
-		return result("FAIL", f"not sorted after {end.count} operations: a = {_stacks(end.a)}, b = {_stacks(end.b)}",
-			ops=end.count)
+		return result("FAIL", t("not sorted after {operations}: a = {a}, b = {b}", operations=operations_text(end.count),
+			a=_stacks(end.a), b=_stacks(end.b)), ops=end.count)
 	if case.expects == BENCH:
 		points = scale.points(len(numbers), end.count)
 		if not points:
-			return result("FAIL", f"{end.count} operations: 0 points (under {scale.needed(len(numbers), 1)} for 1)",
-				ops=end.count, points=0)
-		return result("PASS", f"{operations_text(end.count)}: {points}/5", ops=end.count, points=points)
+			return result("FAIL", t("{operations}: 0 points (under {limit} for 1)", operations=operations_text(end.count),
+				limit=scale.needed(len(numbers), 1)), ops=end.count, points=0)
+		return result("PASS", t("{operations}: {points}/5", operations=operations_text(end.count), points=points),
+			ops=end.count, points=points)
 	if case.limit is not None and end.count > case.limit:
-		return result("FAIL", f"{operations_text(end.count)}: {case.limit} at most", ops=end.count)
+		return result("FAIL", t("{operations}: {limit} at most", operations=operations_text(end.count), limit=case.limit),
+			ops=end.count)
 	return result("PASS", operations_text(end.count), ops=end.count)
 
 def _judge_checker(run, result, word):
@@ -140,59 +144,69 @@ def _judge_checker(run, result, word):
 		return result("PASS", word)
 	other = "KO" if word == "OK" else "OK"
 	if run.stdout.strip() == other:
-		return result("FAIL", f"{word} expected, the checker says {other}")
+		return result("FAIL", t("{expected} expected, the checker says {said}", expected=word, said=other))
 	if run.stdout.strip() == word:
-		return result("FAIL", f"{word} without its newline" if not run.stderr else f"{word}, but something on the standard error")
-	return result("FAIL", f"{word} expected: standard output {_short(run.stdout)}, standard error {_short(run.stderr)}")
+		return result("FAIL", t("{word} without its newline", word=word) if not run.stderr
+			else t("{word}, but something on the standard error", word=word))
+	return result("FAIL", t("{word} expected: standard output {output}, standard error {error}", word=word,
+		output=_short(run.stdout), error=_short(run.stderr)))
 
 # What valgrind says: a block lost, or a memory error.
 LOST = re.compile(r"([\d,]+) (?:\([^)]*\) )?bytes in ([\d,]+) blocks are (definitely|indirectly) lost")
 MEMORY_ERROR = re.compile(r"(Invalid (?:read|write) of size \d+|Invalid free\(\)|Mismatched free\(\)"
 	r"|Conditional jump or move depends on uninitialised value\(s\)|Use of uninitialised value[^\n]*)")
 
+# The first frame valgrind gives after an error: "at 0x10A2B3: find_min (utils.c:12)".
+WHERE = re.compile(r"at 0x[0-9A-Fa-f]+: ([^\n]+)")
+
 def judge_leak(case, run, timeout):
 	"""A run under valgrind: no leak and no memory error."""
 	result = lambda status, detail="": Result(case.name, status, detail, run.ms)  # noqa: E731
 	if run.failed:
-		return result("CRASH", f"could not start: {run.failed}")
+		return result("CRASH", t("could not start: {error}", error=run.failed))
 	if run.timed_out:
-		return result("TIMEOUT", f"more than {timeout} s under valgrind")
+		return result("TIMEOUT", t("more than {seconds} s under valgrind", seconds=timeout))
 	if run.signal:
 		return result("CRASH", run.signal)
 	if run.code != 42:
-		return result("PASS", "no leak")
+		return result("PASS", t("no leak"))
 	error = MEMORY_ERROR.search(run.stderr)
 	if error:
-		return result("MEMERR", error.group(1))
+		place = WHERE.search(run.stderr, error.end())
+		return result("MEMERR", error.group(1) + (f" · {place.group(1)}" if place else ""))
 	lost = [(int(size.replace(",", "")), int(blocks.replace(",", ""))) for size, blocks, _ in LOST.findall(run.stderr)]
 	if lost:
-		return result("LEAK", f"{sum(s for s, _ in lost)} bytes lost in {sum(b for _, b in lost)} blocks")
+		return result("LEAK", t("{bytes} bytes lost in {blocks} blocks", bytes=sum(s for s, _ in lost),
+			blocks=sum(b for _, b in lost)))
 	lines = [line.split("== ", 1)[-1] for line in run.stderr.splitlines() if line.startswith("==")]
-	return result("MEMERR", " ".join(lines[:2]) or "valgrind found an error")
+	return result("MEMERR", " ".join(lines[:2]) or t("valgrind found an error"))
 
 def _judge_error(run, result):
 	if run.stderr == "Error\n" and not run.stdout:
 		return result("PASS", "Error")
 	if run.stdout.strip() == "Error":
-		return result("FAIL", "Error is on the standard output: it goes on the standard error")
+		return result("FAIL", t("Error is on the standard output: it goes on the standard error"))
 	if run.stderr.strip() == "Error" and not run.stdout:
-		return result("FAIL", "Error without its newline")
+		return result("FAIL", t("Error without its newline"))
 	if "Error" in run.stderr:
-		return result("FAIL", f"Error, but also on the standard output: {_short(run.stdout)}")
-	return result("FAIL", f"no Error: standard output {_short(run.stdout)}, standard error {_short(run.stderr)}")
+		return result("FAIL", t("Error, but also on the standard output: {output}", output=_short(run.stdout)))
+	return result("FAIL", t("no Error: standard output {output}, standard error {error}", output=_short(run.stdout),
+		error=_short(run.stderr)))
 
 def _describe(case, run):
 	"""What push_swap did with an undefined case, in a few words."""
 	if run.stderr.strip() == "Error":
 		return "Error"
 	if not run.stdout and not run.stderr:
-		return "nothing printed"
+		return t("nothing printed")
 	operations, wrong = parse_operations(run.stdout)
 	if wrong is not None:
-		return f"prints {_short(run.stdout, 30)}"
+		return t("prints {output}", output=_short(run.stdout, 30))
 	try:
-		numbers = [int(arg) for arg in case.args]
+		# "3 2 1" in one string: its numbers.
+		numbers = [int(word) for arg in case.args for word in arg.split()]
 	except ValueError:
-		return f"{len(operations)} operations"
+		return operations_text(len(operations))
 	end = replay(numbers, operations)
-	return f"sorts it ({operations_text(end.count)})" if end.sorted else f"{operations_text(end.count)}, not sorted"
+	return (t("sorts it ({operations})", operations=operations_text(end.count)) if end.sorted
+		else t("{operations}, not sorted", operations=operations_text(end.count)))

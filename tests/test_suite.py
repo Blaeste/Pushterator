@@ -86,6 +86,7 @@ class TestAGoodProgram(FakeTestCase):
 		self.assertIn("sorts", results["info/plus_sign"].detail)
 		self.assertIn("Error", results["info/empty_string"].detail)
 		self.assertIn("sorts", results["info/leading_zeros"].detail)
+		self.assertIn("Error", results["info/one_string"].detail)
 
 class TestBrokenPrograms(FakeTestCase):
 

@@ -103,7 +103,7 @@ class VisualizerScreen(Screen):
 		if run.failed or run.timed_out or run.signal:
 			error = run.failed or (t("more than {seconds} s", seconds=self.timeout) if run.timed_out else run.signal)
 		elif wrong is not None:
-			error = t("line {line}: {text} is not an operation", line=wrong[0], text=repr(wrong[1]))
+			error = t("line {line}: {found} is not an operation", line=wrong[0], found=repr(wrong[1]))
 		elif "Error" in run.stderr:
 			error = t("push_swap says Error")
 		else:

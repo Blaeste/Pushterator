@@ -150,3 +150,25 @@ class TestTheCommandLine(EngineTestCase):
 
 if __name__ == "__main__":
 	unittest.main()
+
+class TestTheLanguage(EngineTestCase):
+
+	def test_the_report_in_french(self):
+		project = make_fake_project(self.folder)
+		done = subprocess.run([str(LAUNCHER), str(project), "--plain", "--no-valgrind", "--only", "errors", "--lang", "fr",
+			"--no-color"], capture_output=True, text=True, timeout=300)
+		self.assertIn("Le projet", done.stdout)
+		self.assertIn("erreurs", done.stdout)
+		self.assertIn("make compile push_swap", done.stdout)
+
+	def test_lang_then_pal42_lang_then_the_language_of_42pal(self):
+		from types import SimpleNamespace
+		from pswap import i18n
+		from pswap.cli.main import choose_language
+		self.addCleanup(i18n.set_language, "en")
+		settings = self.folder / "settings.json"
+		settings.write_text(json.dumps({"language": "fr"}))
+		self.assertEqual(choose_language(SimpleNamespace(lang=None), settings, environ={}), "fr")
+		self.assertEqual(choose_language(SimpleNamespace(lang=None), settings, environ={"PAL42_LANG": "en"}), "en")
+		self.assertEqual(choose_language(SimpleNamespace(lang="fr"), self.folder / "none", environ={}), "fr")
+		self.assertEqual(choose_language(SimpleNamespace(lang=None), self.folder / "none", environ={}), "en")
