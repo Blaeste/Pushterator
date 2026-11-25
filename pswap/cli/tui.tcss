@@ -116,7 +116,7 @@ RunScreen {
 }
 
 #bench {
-	width: 42;
+	width: 50;
 	height: 100%;
 	border: round #2a2f3a;
 	border-title-color: #a5b4fc;
@@ -172,7 +172,7 @@ VisualizerScreen {
 }
 
 #viz-now {
-	width: 40;
+	width: 46;
 	height: 100%;
 	border: round #2a2f3a;
 	border-title-color: #a5b4fc;

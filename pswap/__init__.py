@@ -5,4 +5,4 @@ never prints: it runs the program of the student and says what it found.
 pswap/cli/ shows it, in the terminal or full screen.
 """
 
-__version__ = "1.1.0"
+__version__ = "1.1.1"

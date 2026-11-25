@@ -126,21 +126,23 @@ def result_line(result):
 	return [line] + details(result.detail, lines=3)
 
 def bench_lines(report):
+	"""Each benchmark: its level and its numbers, then a bar and the next level to reach."""
 	lines = []
 	for size, bench in report.bench.items():
 		line = Text(f"  {t('{size} numbers', size=size):14}")
+		level = level_text(bench.level)
+		line.append_text(level)
+		line.append(" " * max(1, 11 - len(level.plain)))
 		line.append(t("best {best} · average {average} · worst {worst}", best=bench.best, average=bench.average,
 			worst=bench.worst))
-		line.append("   ")
-		line.append_text(level_bar(size, bench.worst))
-		line.append(" ")
-		line.append_text(level_text(bench.level))
 		lines.append(line)
+		target = Text(" " * 16)
+		target.append_text(level_bar(size, bench.worst))
 		better = scale.ORDER[:scale.ORDER.index(bench.level)] if bench.level else scale.ORDER
 		if better:
-			target = better[-1]
-			lines.append(Text("                " + t("{level} under {count} operations", level=t(target),
-				count=scale.needed(size, target)), style="dim"))
+			target.append(" " + t("{level} under {count} operations", level=t(better[-1]),
+				count=scale.needed(size, better[-1])), style="dim")
+		lines.append(target)
 	for result in report.results:
 		if result.suite in BENCHMARKS and result.bad and result.ops is None:
 			lines += result_line(result)

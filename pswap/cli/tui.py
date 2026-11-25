@@ -434,7 +434,8 @@ class RunScreen(Screen):
 		log.clear()
 		for line in report_lines(report):
 			log.write(line)
-		log.scroll_home(animate=False)
+		# Once written: the report opens at its top (the verdict is in the header).
+		self.call_after_refresh(log.scroll_home, animate=False)
 		panel = self.query_one(BenchPanel)
 		panel.counts = {size: list(bench.counts) for size, bench in report.bench.items()} or panel.counts
 		panel.paint()

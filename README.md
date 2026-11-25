@@ -1,5 +1,9 @@
 # Pushterator
 
+<p align="center">
+  <img src="docs/images/home.svg" alt="Pushterator: the 42PAL logo and the push_swap projects found" width="760">
+</p>
+
 A tester for **push_swap** (the subject of 2026, version 1.2), with the interface of
 [42pal](https://github.com/Blaeste/42pal): the moving 42PAL logo, the cards, the colors. It builds your project
 on a copy, checks the Makefile, the code, the README and the norm, runs push_swap (and your checker) on hundreds
@@ -31,6 +35,10 @@ In full screen, the first screen lists the push_swap projects found in your home
 Makefile builds push_swap), the one tested last first. Type a path and the list follows it, with the
 folders inside (★ for a project, `..` to go up): ↑↓ move, Enter opens a folder or tests a project, Tab
 completes.
+
+<p align="center">
+  <img src="docs/images/run.svg" alt="A run: the tests by suite, the strategies, --bench, the benchmarks and their levels" width="760">
+</p>
 
 During the run, the checks and the failures show as they come, with a bar of the tests and the benchmarks
 drawn run after run. Then the whole report. `r` runs again, `v` opens the visualizer, Esc chooses another
@@ -77,6 +85,10 @@ as columns of bars, two numbers a line, each as long as its rank; the numbers th
 On the side: the operation now, the last ones, the count of each, and a recap: the time push_swap took and
 its operations, the operations per number and their level, the strategy and class push_swap gives itself with
 `--bench`, the time of the playback, the disorder at the start and now, and the most numbers b held.
+
+<p align="center">
+  <img src="docs/images/visualizer.svg" alt="The visualizer: the stacks a and b as bars, the operation now, the counts and the recap" width="760">
+</p>
 
 | Key | Effect |
 |---|---|
