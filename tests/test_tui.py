@@ -1,0 +1,151 @@
+"""The full screen: the logo and the folder, then the run live, then the report."""
+
+import asyncio
+import functools
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+import pswap.cli  # noqa: F401  (puts vendor/ in Python's path)
+from pswap.cli.tui import HomeScreen, PushteratorApp, RunScreen
+from pswap.engine import Report
+from pswap.project import Check
+from pswap.suite import Result
+from tests.test_engine import make_fake_project
+
+OPTIONS = dict(seed=5, runs=1, timeout=10, valgrind=None, norminette="", steps=None)
+
+def screen_test(method):
+	"""Run an async test with asyncio.run (IsolatedAsyncioTestCase makes textual slow)."""
+	@functools.wraps(method)
+	def run(self):
+		asyncio.run(method(self))
+	return run
+
+def log_text(screen):
+	return "\n".join(line.text for line in screen.query_one("#log").lines)
+
+def rendered(widget):
+	return str(widget.render())
+
+class TuiTestCase(unittest.TestCase):
+
+	def setUp(self):
+		folder = tempfile.TemporaryDirectory()
+		self.addCleanup(folder.cleanup)
+		self.folder = Path(folder.name)
+		self.project = make_fake_project(self.folder)
+		self.settings = self.folder / "settings.json"
+
+	def app(self, folder=None, run=None):
+		app = PushteratorApp(OPTIONS, folder=folder, projects_root=self.folder, settings=self.settings, run=run)
+		app.animation_level = "none"
+		return app
+
+	async def wait(self, pilot, condition, what):
+		for _ in range(300):
+			await pilot.pause(0.05)
+			if condition():
+				return
+		self.fail(f"never: {what}")
+
+	async def wait_report(self, pilot):
+		await self.wait(pilot, lambda: isinstance(pilot.app.screen, RunScreen) and not pilot.app.screen.busy
+			and pilot.app.screen.report is not None, "the report")
+		return pilot.app.screen
+
+class TestHome(TuiTestCase):
+
+	@screen_test
+	async def test_the_logo_and_the_project_found(self):
+		app = self.app()
+		async with app.run_test(size=(110, 40)) as pilot:
+			screen = app.screen
+			self.assertIsInstance(screen, HomeScreen)
+			self.assertTrue(screen.query(".logo"))
+			await self.wait(pilot, lambda: any(path == self.project for _, path in screen.entry_labels()), "found")
+
+	@screen_test
+	async def test_escape_quits(self):
+		app = self.app()
+		async with app.run_test(size=(110, 40)) as pilot:
+			await pilot.press("escape")
+			await pilot.pause()
+		self.assertFalse(app.is_running)
+
+class TestTheRun(TuiTestCase):
+
+	@screen_test
+	async def test_the_project_chosen_runs_then_the_report(self):
+		app = self.app()
+		async with app.run_test(size=(110, 40)) as pilot:
+			screen = app.screen
+			await self.wait(pilot, lambda: any(path == self.project for _, path in screen.entry_labels()), "found")
+			await pilot.press("down", "enter")
+			run = await self.wait_report(pilot)
+			text = log_text(run)
+			self.assertIn("Benchmarks", text)
+			self.assertIn("make builds push_swap", text)
+			self.assertIn("✗ KO", rendered(run.query_one("#header")))
+			self.assertIn("100", rendered(run.query_one("#bench")))
+
+	@screen_test
+	async def test_a_folder_given_runs_at_once_and_is_kept(self):
+		app = self.app(folder=self.project)
+		async with app.run_test(size=(110, 40)) as pilot:
+			await self.wait_report(pilot)
+		from pswap.find import last_project
+		self.assertEqual(last_project(self.settings), str(self.project))
+
+	@screen_test
+	async def test_r_runs_again_and_f_chooses_another_folder(self):
+		app = self.app(folder=self.project)
+		async with app.run_test(size=(110, 40)) as pilot:
+			run = await self.wait_report(pilot)
+			first = run.report
+			await pilot.press("r")
+			await self.wait(pilot, lambda: run.report is not first and not run.busy, "again")
+			await pilot.press("f")
+			await pilot.pause()
+			self.assertIsInstance(app.screen, HomeScreen)
+
+class TestLive(TuiTestCase):
+
+	@screen_test
+	async def test_what_comes_shows_at_once(self):
+		release = threading.Event()
+		self.addCleanup(release.set)
+
+		def run(folder, on_event):
+			on_event("start", {"tester": "pushterator", "version": "1", "lang": "en"})
+			on_event("step", {"step": "subject"})
+			on_event("check", {"key": "make.relink", "group": "Makefile", "label": "No relink", "status": "KO",
+				"detail": "a second make builds again"})
+			on_event("plan", {"tests": 4})
+			on_event("step", {"step": "tests"})
+			on_event("phase", {"phase": "small"})
+			on_event("test", {"name": "size_3/3_2_1", "status": "FAIL", "detail": "4 operations: 3 at most", "ms": 1})
+			on_event("phase", {"phase": "bench"})
+			on_event("test", {"name": "bench_100/run_1", "status": "PASS", "detail": "650 operations: 5/5", "ms": 1,
+				"ops": 650, "points": 5})
+			release.wait(10)
+			return Report(checks=[Check("make.relink", "Makefile", "No relink", "KO")],
+				results=[Result("size_3/3_2_1", "FAIL", "4 operations: 3 at most", ops=4)], project=folder)
+
+		app = self.app(folder=self.project, run=run)
+		async with app.run_test(size=(110, 40)) as pilot:
+			await self.wait(pilot, lambda: isinstance(app.screen, RunScreen)
+				and "2/4" in rendered(app.screen.query_one("#activity")), "the counter")
+			screen = app.screen
+			self.assertIn("1 KO", rendered(screen.query_one("#activity")))
+			text = log_text(screen)
+			self.assertIn("No relink", text)
+			self.assertIn("4 operations: 3 at most", text)
+			self.assertIn("650", rendered(screen.query_one("#bench")))
+			self.assertTrue(screen.busy)
+			release.set()
+			await self.wait_report(pilot)
+
+if __name__ == "__main__":
+	unittest.main()
