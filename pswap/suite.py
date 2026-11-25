@@ -81,6 +81,9 @@ def judge_all(program, **options):
 	"""The results only, in a list."""
 	return [event for event in run_suite(program, **options) if isinstance(event, Result)]
 
+def operations_text(count):
+	return "1 operation" if count == 1 else f"{count} operations"
+
 def _short(text, length=60):
 	text = text.strip()
 	return repr(text if len(text) <= length else text[:length] + "…")
@@ -127,10 +130,10 @@ def judge(case, run, timeout=10):
 		if not points:
 			return result("FAIL", f"{end.count} operations: 0 points (under {scale.needed(len(numbers), 1)} for 1)",
 				ops=end.count, points=0)
-		return result("PASS", f"{end.count} operations: {points}/5", ops=end.count, points=points)
+		return result("PASS", f"{operations_text(end.count)}: {points}/5", ops=end.count, points=points)
 	if case.limit is not None and end.count > case.limit:
-		return result("FAIL", f"{end.count} operations: {case.limit} at most", ops=end.count)
-	return result("PASS", f"{end.count} operations", ops=end.count)
+		return result("FAIL", f"{operations_text(end.count)}: {case.limit} at most", ops=end.count)
+	return result("PASS", operations_text(end.count), ops=end.count)
 
 def _judge_checker(run, result, word):
 	if run.stdout == f"{word}\n" and not run.stderr:
@@ -192,4 +195,4 @@ def _describe(case, run):
 	except ValueError:
 		return f"{len(operations)} operations"
 	end = replay(numbers, operations)
-	return f"sorts it ({end.count} operations)" if end.sorted else f"{end.count} operations, not sorted"
+	return f"sorts it ({operations_text(end.count)})" if end.sorted else f"{operations_text(end.count)}, not sorted"
