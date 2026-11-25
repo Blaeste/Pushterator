@@ -10,6 +10,9 @@ of your four strategies and measures their complexity, checks `--bench`, rates t
 numbers, looks for leaks with valgrind, and shows everything live. A visualizer plays your sort, operation by
 operation, strategy by strategy.
 
+> A helper tool, not an oracle: it does not cover every test of the evaluation. Test your project yourself
+> too.
+
 ## Install
 
 Nothing to install: Python 3.10 or newer (the system one on the campus machines), `make` and `cc`.

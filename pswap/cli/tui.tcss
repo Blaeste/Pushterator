@@ -85,6 +85,15 @@ OptionList > .option-list--option-highlighted {
 	color: #4b5563;
 }
 
+.disclaimer {
+	width: 100%;
+	content-align: center middle;
+	text-align: center;
+	margin-top: 1;
+	color: #4b5563;
+	text-style: italic;
+}
+
 /* --- run --------------------------------------------------------------- */
 
 RunScreen {

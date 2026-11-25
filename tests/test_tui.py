@@ -167,3 +167,18 @@ class TestLive(TuiTestCase):
 
 if __name__ == "__main__":
 	unittest.main()
+
+class TestTheDisclaimer(TuiTestCase):
+	"""The home screen and the report say it is a helper tool: it does not cover every test of the evaluation."""
+
+	@screen_test
+	async def test_at_the_bottom_of_the_home_screen(self):
+		app = self.app()
+		async with app.run_test(size=(110, 40)) as pilot:
+			await pilot.pause()
+			self.assertIn("not an oracle", rendered(app.screen.query_one(".disclaimer")))
+
+	def test_at_the_end_of_the_report(self):
+		from pswap.cli.display import report_lines
+		lines = report_lines(Report(project=self.project))
+		self.assertIn("not an oracle", lines[-1].plain)

@@ -51,6 +51,9 @@ PHASES = {
 
 ACCENT = "bold #a5b4fc"
 
+# Said at the bottom of the home screen and at the end of the report.
+DISCLAIMER = N_("A helper tool, not an oracle: it does not cover every test of the evaluation. Test your project yourself too.")
+
 def short_path(path):
 	"""`path` with ~ for the home folder."""
 	path = Path(path)
@@ -208,6 +211,7 @@ def report_lines(report, name="pushterator"):
 			lines.append(line)
 	lines.append(Text())
 	lines.append(verdict(report))
+	lines.append(Text("\n" + t(DISCLAIMER), style="dim italic"))
 	return lines
 
 def verdict(report):

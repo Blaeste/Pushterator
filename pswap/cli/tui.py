@@ -145,6 +145,7 @@ class HomeScreen(Screen):
 				yield OptionList(id="folders")
 			yield Static(hints([("↑↓", N_("choose")), ("⏎", N_("open or test")), ("tab", N_("complete")),
 				("esc", N_("quit"))]), classes="hints")
+			yield Static(t(display.DISCLAIMER), classes="disclaimer")
 
 	def on_mount(self):
 		self.query_one(".card").border_title = " pushterator "

@@ -6,6 +6,7 @@
 	"3 numbers": "3 nombres",
 	"4 numbers": "4 nombres",
 	"5 numbers": "5 nombres",
+	"A helper tool, not an oracle: it does not cover every test of the evaluation. Test your project yourself too.": "Un outil d'aide, pas un oracle : il ne couvre pas tous les tests de la correction. Teste aussi ton projet toi-même.",
 	"Benchmarks": "Benchmarks",
 	"Bonus": "Bonus",
 	"Building push_swap…": "Compilation de push_swap…",
