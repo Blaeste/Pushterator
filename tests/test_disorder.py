@@ -4,7 +4,8 @@ import random
 import unittest
 from itertools import combinations
 
-from pswap.disorder import disorder, with_disorder
+from pswap.cases import REGIMES
+from pswap.disorder import HIGH_FROM, LOW_UNDER, disorder, regime, with_disorder
 
 def slow_disorder(numbers):
 	pairs = list(combinations(numbers, 2))
@@ -39,6 +40,25 @@ class TestAGivenDisorder(unittest.TestCase):
 	def test_no_disorder_is_sorted(self):
 		numbers = with_disorder(random.Random(3), 50, 0.0)
 		self.assertEqual(numbers, sorted(numbers))
+
+class TestTheRegimes(unittest.TestCase):
+	"""The thresholds of the subject: low under 0.2, medium from 0.2 to under 0.5, high from 0.5."""
+
+	def test_the_thresholds(self):
+		self.assertEqual([regime(value) for value in (0.0, 0.1999, 0.2, 0.4999, 0.5, 1.0)],
+			["low", "low", "medium", "medium", "high", "high"])
+
+	def test_each_case_of_a_regime_is_well_inside_it_whatever_the_seed(self):
+		"""Never close to a threshold: 0.05 at least from it, for 100 and 500 numbers and the seeds 1 to 200."""
+		bounds = {"low": (0.0, LOW_UNDER), "medium": (LOW_UNDER, HIGH_FROM), "high": (HIGH_FROM, 1.0)}
+		for name, target in REGIMES:
+			low, high = bounds[name]
+			for size in (100, 500):
+				for seed in range(1, 201):
+					value = disorder(with_disorder(random.Random(seed), size, target))
+					self.assertEqual(regime(value), name, (name, size, seed, value))
+					self.assertGreaterEqual(value - low, 0.05 if low else 0.0, (name, size, seed, value))
+					self.assertGreaterEqual(high - value, 0.05, (name, size, seed, value))
 
 if __name__ == "__main__":
 	unittest.main()

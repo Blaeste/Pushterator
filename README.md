@@ -61,10 +61,10 @@ tests the copy.
 | Already sorted | no operation for one number, a sorted list, `INT_MIN 0 INT_MAX` |
 | Small lists | every permutation of 2, 3, 4 and 5 numbers (the subject sets no limit for them: the number of operations is shown) |
 | Random sizes | 6 to 50 numbers, sorted by the checker of Pushterator |
-| Strategies | `--simple`, `--medium`, `--complex` and `--adaptive`, each on a sorted list, 3 and 5 numbers, a reversed list, a low and a medium disorder, 100 and 500 random numbers |
-| Complexity | how the operations of each strategy grow from 100 to 500 numbers, against its class: O(n²), O(n√n), O(n log n) (a warning when it grows faster) |
+| Strategies | `--simple`, `--medium`, `--complex` and `--adaptive`, each on a sorted list, 3 and 5 numbers, a reversed list, a low, a medium and a high disorder, 100 and 500 random numbers, 500 numbers of a high disorder |
+| Complexity | how the operations of each strategy grow from 100 to 500 numbers, against its class: O(n²), O(n√n), O(n log n) (a warning when it grows faster); the adaptive strategy on a high disorder, against the class of the disorder measured |
 | Benchmarks | 100 and 500 numbers, `--runs` times: the best, the average, the worst, and the level of the worst |
-| `--bench` | the operations still sort, and the standard error gives the disorder in % with two decimals, the strategy and its class, the total, and the count of each operation, all checked against Pushterator; the class of the adaptive strategy for a low, a medium and a high disorder; nothing on the standard error without `--bench` |
+| `--bench` | the operations still sort, and the standard error gives the disorder in % with two decimals, the strategy and its class, the total (after `total`, like `total_ops: 7997` in the subject), and the count of each operation, all checked against Pushterator; the class of the adaptive strategy for a low, a medium and a high disorder, the one of the regime of the disorder measured (low under 0.2, medium from 0.2 to under 0.5, high from 0.5); nothing on the standard error without `--bench` |
 | Checker (bonus) | `OK`, `KO` (b not empty too), `Error` for a wrong instruction or wrong numbers (`""` too), nothing with no argument, and your checker on the operations of your push_swap |
 | Leaks | a few cases under valgrind: `LEAK` for blocks definitely or indirectly lost, `MEMERR` for an invalid read, write or free, or an uninitialised value, with where it happens |
 | Undefined cases | `+5`, `-0` with `0`, `""`, `"3 2 1"` in one string, an unknown or a second selector...: what your push_swap does, never counted |
