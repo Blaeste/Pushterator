@@ -202,6 +202,18 @@ def judge(case, run, timeout=10):
 # In the report of --bench: the disorder in %, a complexity class, a number after the name of an operation.
 PERCENT = re.compile(r"(\d+(?:[.,](\d+))?)\s*%")
 CLASS = re.compile(r"O\s*\([^)]*\)")
+# The total of the operations, where the subject puts it: after "total" on its line ("total_ops: 7997",
+# "Total operations: 7997"), else right after "ops" or "operations"; a whole number, never one of the disorder.
+TOTALS = (re.compile(r"(?i)(?<![a-z])total[^\d\n]{0,30}(\d+)(?!\d)(?![.,]\d)"),
+	re.compile(r"(?i)(?<![a-z])(?:ops|operations)(?![a-z])[^\w\n]{0,4}(\d+)(?!\d)(?![.,]\d)"))
+
+def find_total(report):
+	"""The total of the operations a report of --bench gives, as a str, or None."""
+	for pattern in TOTALS:
+		found = pattern.search(report)
+		if found:
+			return found.group(1)
+	return None
 
 def classify(text):
 	"""The class a text like "O(n log n)" names: n2, nsqrtn, nlogn, or None."""
@@ -236,8 +248,11 @@ def judge_bench_mode(case, run, result):
 	found_class = CLASS.search(report)
 	if found_class is None:
 		problems.append(t("no complexity class, like O(n log n)"))
-	if not re.search(rf"(?<!\d){len(operations)}(?!\d)", report):
+	total = find_total(report)
+	if total is None:
 		problems.append(t("the total of {count} operations is missing", count=len(operations)))
+	elif int(total) != len(operations):
+		problems.append(t("total {found} instead of {count}", found=total, count=len(operations)))
 	missing, wrong_counts = [], []
 	for operation in OPERATIONS:
 		# "sa: 3", "[sa] 3", "sa = 3", or "3 sa".

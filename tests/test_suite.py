@@ -206,6 +206,7 @@ class TestTheSubjectOf2026(FakeTestCase):
 
 	def test_a_wrong_total_in_bench(self):
 		results = self.results("bench_wrong_count", steps=("bench_mode",))
+		self.assertEqual(results["bench_mode/random_100"].status, "FAIL")
 		self.assertIn("total", results["bench_mode/random_100"].detail)
 
 	def test_the_class_of_each_regime_of_the_adaptive_strategy(self):
@@ -220,6 +221,44 @@ class TestTheSubjectOf2026(FakeTestCase):
 		results = self.results("stderr_always", steps=("sorted",))
 		self.assertEqual(results["sorted/one_number"].status, "FAIL")
 		self.assertIn("without --bench", results["sorted/one_number"].detail)
+
+class TestTheTotalInBench(unittest.TestCase):
+	"""The total of the operations, where the subject puts it: total_ops: 7997."""
+
+	def test_the_total_of_the_subject_and_other_names_of_it(self):
+		numbers = near_half(80)
+		for line in ("[bench] total_ops: {count}", "[bench] Total operations = {count}", "[bench] total: {count}",
+				"[bench] operations: {count}", "[bench] ops {count}"):
+			report = bench_report(numbers, naive_operations(numbers), "O(n log n)", total=line)
+			self.assertEqual(bench_run(numbers, "", report=report).status, "PASS", line)
+
+	def test_no_total(self):
+		numbers = near_half(80)
+		result = bench_run(numbers, "", report=bench_report(numbers, naive_operations(numbers), "O(n log n)", total=None))
+		self.assertEqual(result.status, "FAIL")
+		self.assertIn("the total of", result.detail)
+
+	def test_no_total_of_no_operation(self):
+		"""0 operations: the 0 of 0.00% or of sa: 0 is no total."""
+		case = Case("bench_mode/sorted", ("--bench", "1", "2", "3", "4"), BENCH_MODE)
+		result = judge(case, Run("", bench_report([1, 2, 3, 4], [], "O(n log n)", total=None), 0))
+		self.assertEqual(result.status, "FAIL")
+		self.assertIn("the total of 0 operations is missing", result.detail)
+		result = judge(case, Run("", bench_report([1, 2, 3, 4], [], "O(n log n)"), 0))
+		self.assertEqual(result.status, "PASS")
+
+	def test_a_wrong_total(self):
+		numbers = near_half(80)
+		operations = naive_operations(numbers)
+		report = bench_report(numbers, operations, "O(n log n)", total=f"[bench] total_ops: {len(operations) + 1}")
+		result = bench_run(numbers, "", report=report)
+		self.assertEqual(result.status, "FAIL")
+		self.assertIn(f"total {len(operations) + 1} instead of {len(operations)}", result.detail)
+
+	def test_a_number_of_the_disorder_is_no_total(self):
+		numbers = near_half(80)
+		report = bench_report(numbers, naive_operations(numbers), "O(n log n)", total="[bench] total disorder: 49.93%")
+		self.assertIn("the total of", bench_run(numbers, "", report=report).detail)
 
 class TestTheDisorderMeasured(unittest.TestCase):
 	"""The class expected of the adaptive strategy comes from the disorder of its numbers, measured."""

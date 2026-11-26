@@ -151,6 +151,7 @@
  "the subject asks for the rationale of the thresholds (0.2 and 0.5 of disorder)": "le sujet demande la justification des seuils (0,2 et 0,5 de désordre)",
  "the subject asks for which tasks and which parts AI was used": "le sujet demande pour quelles tâches et quelles parties l'IA a servi",
  "the total of {count} operations is missing": "le total de {count} opérations manque",
+ "total {found} instead of {count}": "total {found} au lieu de {count}",
  "undefined cases": "cas indéfinis",
  "valgrind found an error": "valgrind a trouvé une erreur",
  "visualize": "visualiser",
