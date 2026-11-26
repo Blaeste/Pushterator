@@ -5,12 +5,35 @@ import unittest
 from itertools import permutations
 
 from pswap import scale
-from pswap.cases import build_cases
-from pswap.suite import Result, judge_all, run_suite
+from pswap.cases import BENCH_MODE, Case, build_cases, naive_operations
+from pswap.disorder import disorder, regime
+from pswap.run import Run
+from pswap.stacks import OPERATIONS
+from pswap.suite import Result, judge, judge_all, measure_complexity, run_suite
 from tests.fakes import make_push_swap
 
 def by_name(results):
 	return {result.name: result for result in results if isinstance(result, Result)}
+
+def bench_report(numbers, operations, name, total="[bench] total_ops: {count}"):
+	"""What --bench prints, like the example of the subject; `total` is the line of the total, or None."""
+	lines = [f"[bench] disorder: {disorder(numbers) * 100:.2f}%", f"[bench] strategy: Adaptive / {name}"]
+	if total is not None:
+		lines.append(total.format(count=len(operations)))
+	lines.append("[bench] " + "  ".join(f"{operation}: {operations.count(operation)}" for operation in OPERATIONS))
+	return "\n".join(lines) + "\n"
+
+def bench_run(numbers, name, made_for=None, report=None):
+	"""The Result of a run of --adaptive --bench on `numbers` that sorts them and says the class `name`."""
+	operations = naive_operations(numbers)
+	case = Case("bench_mode/adaptive", ("--adaptive", "--bench", *map(str, numbers)), BENCH_MODE, regime=made_for)
+	run = Run("".join(operation + "\n" for operation in operations),
+		report if report is not None else bench_report(numbers, operations, name), 0)
+	return judge(case, run)
+
+def near_half(reversed_first):
+	"""0 to 99 with the first ones reversed: a disorder of 48.79% for 70 of them, 50.20% for 71."""
+	return list(range(reversed_first))[::-1] + list(range(reversed_first, 100))
 
 class FakeTestCase(unittest.TestCase):
 
@@ -151,12 +174,17 @@ class TestTheSubjectOf2026(FakeTestCase):
 		results = self.results(steps=("strategies",))
 		for strategy in ("simple", "medium", "complex", "adaptive"):
 			self.assertIn(f"strategy_{strategy}/random_500", results)
+			self.assertIn(f"strategy_{strategy}/high_disorder_500", results)
 			self.assertEqual(self.statuses(results, f"strategy_{strategy}"), {"PASS"})
 
 	def test_the_growth_of_each_strategy(self):
 		results = self.results(steps=("strategies", "complexity"))
 		self.assertIn("within O(n log n)", results["complexity/complex"].detail)
 		self.assertIn("within O(n²)", results["complexity/simple"].detail)
+		# The adaptive strategy, on a high disorder: O(n log n).
+		self.assertEqual(results["complexity/adaptive"].status, "PASS")
+		self.assertIn("for a disorder of 7", results["complexity/adaptive"].detail)
+		self.assertIn("within O(n log n)", results["complexity/adaptive"].detail)
 
 	def test_a_medium_strategy_in_n2_is_a_warning(self):
 		results = self.results("slow_medium", steps=("strategies", "complexity"))
@@ -192,6 +220,46 @@ class TestTheSubjectOf2026(FakeTestCase):
 		results = self.results("stderr_always", steps=("sorted",))
 		self.assertEqual(results["sorted/one_number"].status, "FAIL")
 		self.assertIn("without --bench", results["sorted/one_number"].detail)
+
+class TestTheDisorderMeasured(unittest.TestCase):
+	"""The class expected of the adaptive strategy comes from the disorder of its numbers, measured."""
+
+	def test_just_under_the_threshold_is_a_medium_disorder(self):
+		numbers = near_half(70)
+		self.assertEqual(round(disorder(numbers), 4), 0.4879)
+		# Made for a high disorder, but under 0.5: O(n√n), like the example of the subject at 49.93%.
+		self.assertEqual(bench_run(numbers, "O(n√n)", made_for="high").status, "PASS")
+		warned = bench_run(numbers, "O(n log n)", made_for="high")
+		self.assertEqual(warned.status, "WARN")
+		self.assertIn("O(n√n) is expected for a disorder of 48.79%", warned.detail)
+
+	def test_just_over_the_threshold_is_a_high_disorder(self):
+		numbers = near_half(71)
+		self.assertEqual(round(disorder(numbers), 4), 0.502)
+		self.assertEqual(bench_run(numbers, "O(n log n)", made_for="medium").status, "PASS")
+		self.assertIn("O(n log n) is expected", bench_run(numbers, "O(n√n)", made_for="medium").detail)
+
+	def test_the_numbers_of_a_regime_are_measured_in_it(self):
+		for seed in range(1, 31):
+			cases = build_cases(seed, runs=1)
+			for case in cases["bench_mode"] + cases["strategies"]:
+				made_for = case.regime or (case.name.split("/")[1].split("_")[0] if "_disorder_" in case.name else None)
+				if made_for:
+					self.assertEqual(regime(disorder(case.numbers)), made_for, (seed, case.name))
+
+	def test_the_growth_of_the_adaptive_strategy(self):
+		results = [Result("strategy_adaptive/high_disorder_100", "PASS", ops=600),
+			Result("strategy_adaptive/high_disorder_500", "PASS", ops=4000)]
+		numbers = {"strategy_adaptive/high_disorder_100": list(range(100, 0, -1)),
+			"strategy_adaptive/high_disorder_500": list(range(500, 0, -1))}
+		adaptive = by_name(measure_complexity(results, numbers))["complexity/adaptive"]
+		self.assertEqual(adaptive.status, "PASS")
+		self.assertIn("for a disorder of 100.00% then 100.00%, within O(n log n)", adaptive.detail)
+		# The 500 numbers in another regime: no class to measure the growth against.
+		numbers["strategy_adaptive/high_disorder_500"] = list(range(500))
+		adaptive = by_name(measure_complexity(results, numbers))["complexity/adaptive"]
+		self.assertEqual(adaptive.status, "INFO")
+		self.assertIn("two regimes", adaptive.detail)
 
 class TestTheEvents(FakeTestCase):
 

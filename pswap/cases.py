@@ -49,7 +49,8 @@ class Case:
 	# What the program reads, and which program: push_swap or checker.
 	stdin: str = ""
 	program: str = "push_swap"
-	# For the adaptive strategy in --bench: low, medium or high disorder.
+	# For the adaptive strategy in --bench: the regime its numbers are made in, low, medium or high. The class
+	# expected comes from their disorder, measured (see pswap.suite).
 	regime: str = None
 
 	@property
@@ -138,16 +139,23 @@ def build_cases(seed=42, runs=10):
 	return cases
 
 def _strategy_cases(rng):
-	"""Each selector on every kind of input: sorted, a few numbers, reversed, a given disorder, 100 and 500."""
+	"""Each selector on every kind of input: sorted, a few numbers, reversed, each regime of disorder, 100 and 500.
+
+	The high disorder of 100 and 500 numbers measures the growth of the adaptive strategy: random numbers fall
+	on either side of 0.5, where its class changes.
+	"""
+	targets = dict(REGIMES)
 	inputs = [
 		("sorted", _strings(range(1, 6)), NO_OPERATION),
 		("three", _strings(rng.sample(range(-100, 100), 3)), SORT),
 		("five", _strings(rng.sample(range(-100, 100), 5)), SORT),
 		("reversed_10", _strings(range(10, 0, -1)), SORT),
-		("low_disorder_100", _strings(with_disorder(rng, 100, 0.1)), SORT),
-		("medium_disorder_100", _strings(with_disorder(rng, 100, 0.35)), SORT),
+		("low_disorder_100", _strings(with_disorder(rng, 100, targets["low"])), SORT),
+		("medium_disorder_100", _strings(with_disorder(rng, 100, targets["medium"])), SORT),
+		("high_disorder_100", _strings(with_disorder(rng, 100, targets["high"])), SORT),
 		("random_100", _strings(rng.sample(range(-100000, 100000), 100)), SORT),
 		("random_500", _strings(rng.sample(range(-100000, 100000), 500)), SORT),
+		("high_disorder_500", _strings(with_disorder(rng, 500, targets["high"])), SORT),
 	]
 	return [Case(f"strategy_{strategy}/{name}", (f"--{strategy}", *args), expects)
 		for strategy in STRATEGIES for name, args, expects in inputs]

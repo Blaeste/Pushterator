@@ -16,7 +16,7 @@ from dataclasses import dataclass, replace
 from pswap import scale
 from pswap.cases import (BENCH, BENCH_MODE, CHECK_KO, CHECK_OK, ERROR, INFO, LEAK, NO_OPERATION, NOTHING, PIPE,
 	STEPS, STRATEGIES, build_cases)
-from pswap.disorder import disorder
+from pswap.disorder import disorder, regime
 from pswap.i18n import t
 from pswap.run import run_program
 from pswap.stacks import OPERATIONS, parse_operations, replay
@@ -49,8 +49,19 @@ VALGRIND_SLOWER = 10
 # The complexity classes of the subject: their name, and the most the operations may grow from 100 to 500
 # numbers, as a power of n (n log n is about n^1.19 there, n√n n^1.5, n² n^2), with some room.
 CLASSES = {"n2": ("O(n²)", 2.3), "nsqrtn": ("O(n√n)", 1.75), "nlogn": ("O(n log n)", 1.45)}
-CLASS_OF = {"simple": "n2", "medium": "nsqrtn", "complex": "nlogn", "adaptive": "nlogn"}
+CLASS_OF = {"simple": "n2", "medium": "nsqrtn", "complex": "nlogn"}
+# The adaptive strategy has the class of the regime of the disorder of its numbers, measured (pswap.disorder).
 REGIME_CLASS = {"low": "n2", "medium": "nsqrtn", "high": "nlogn"}
+# The runs of 100 then 500 numbers the growth of a strategy is measured on: random ones, but a high disorder for
+# the adaptive strategy (random numbers fall on either side of 0.5, where its class changes).
+GROWTH_RUNS = {"adaptive": ("high_disorder_100", "high_disorder_500")}
+RANDOM_RUNS = ("random_100", "random_500")
+
+def expected_class(strategy, numbers):
+	"""The class `strategy` must have on `numbers`: its own, or the one of their disorder for the adaptive one."""
+	if strategy == "adaptive":
+		return REGIME_CLASS[regime(disorder(numbers))]
+	return CLASS_OF[strategy]
 
 def steps_to_run(steps, checker, valgrind):
 	"""The steps that will run, in order."""
@@ -86,6 +97,7 @@ def run_suite(program, checker=None, valgrind=None, seed=42, runs=10, timeout=10
 	valgrind (its command, like "valgrind").
 	"""
 	cases = build_cases(seed, runs)
+	numbers = {case.name: case.numbers for case in cases["strategies"]}
 	programs = {"push_swap": program, "checker": checker}
 	workers = workers or min(8, os.cpu_count() or 2)
 	strategy_results = []
@@ -110,7 +122,7 @@ def run_suite(program, checker=None, valgrind=None, seed=42, runs=10, timeout=10
 			if step == "complexity":
 				yield ("step", step)
 				yield ("plan", len(STRATEGIES))
-				yield from measure_complexity(strategy_results)
+				yield from measure_complexity(strategy_results, numbers)
 				continue
 			todo = [case for case in cases[step] if programs[case.program] is not None]
 			if not todo:
@@ -212,7 +224,8 @@ def judge_bench_mode(case, run, result):
 		return result("FAIL", t("not sorted with --bench"), ops=len(operations))
 	report = run.stderr
 	problems = []
-	ours = round(disorder(numbers) * 100, 2)
+	measured = disorder(numbers)
+	ours = round(measured * 100, 2)
 	percent = PERCENT.search(report)
 	if percent is None:
 		problems.append(t("no disorder in %"))
@@ -242,27 +255,40 @@ def judge_bench_mode(case, run, result):
 		return result("FAIL", "; ".join(problems), ops=len(operations))
 	summary = t("disorder {disorder:.2f}%, {name}, {operations}: all given", disorder=ours, name=found_class.group(0),
 		operations=operations_text(len(operations)))
-	if case.regime is not None:
-		expected = REGIME_CLASS[case.regime]
+	if "--adaptive" in case.args:
+		# The regime of the disorder measured, not the one the numbers were made for.
+		expected = REGIME_CLASS[regime(measured)]
 		said = classify(found_class.group(0))
 		if said != expected:
 			return result("WARN", t("{summary}, but {expected} is expected for a disorder of {disorder:.2f}%",
 				summary=summary, expected=CLASSES[expected][0], disorder=ours), ops=len(operations))
 	return result("PASS", summary, ops=len(operations))
 
-def measure_complexity(results):
-	"""For each strategy: how its operations grow from 100 to 500 random numbers, against its class."""
+def measure_complexity(results, numbers):
+	"""For each strategy: how its operations grow from 100 to 500 numbers (GROWTH_RUNS), against its class.
+
+	numbers gives the numbers of each run by its name: the class of the adaptive strategy is the one of their
+	disorder, measured. If the 100 and the 500 numbers fall in two regimes, its growth cannot be measured.
+	"""
 	counts = {result.name: result.ops for result in results if not result.bad and result.ops}
 	for strategy in STRATEGIES:
 		name = f"complexity/{strategy}"
-		small, big = counts.get(f"strategy_{strategy}/random_100"), counts.get(f"strategy_{strategy}/random_500")
-		label, most = CLASSES[CLASS_OF[strategy]]
+		runs = [f"strategy_{strategy}/{run}" for run in GROWTH_RUNS.get(strategy, RANDOM_RUNS)]
+		small, big = counts.get(runs[0]), counts.get(runs[1])
 		if not small or not big:
 			yield Result(name, "INFO", t("cannot be measured: a run of 100 or 500 numbers failed"))
 			continue
+		classes = {expected_class(strategy, numbers[run]) for run in runs}
+		if len(classes) > 1:
+			yield Result(name, "INFO", t("cannot be measured: the 100 and the 500 numbers fall in two regimes of disorder"))
+			continue
+		label, most = CLASSES[classes.pop()]
 		power = math.log(big / small) / math.log(5)
 		growth = t("{small} then {big} operations for 100 then 500 numbers: about n^{power:.2f}", small=small, big=big,
 			power=power)
+		if strategy == "adaptive":
+			growth = t("{growth}, for a disorder of {first:.2f}% then {second:.2f}%", growth=growth,
+				first=disorder(numbers[runs[0]]) * 100, second=disorder(numbers[runs[1]]) * 100)
 		if power > most:
 			yield Result(name, "WARN", t("{growth}, more than {label}", growth=growth, label=label))
 		else:
