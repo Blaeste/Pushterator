@@ -97,6 +97,7 @@ its operations, the operations per number and their level, the strategy and clas
 |---|---|
 | Space | play or pause |
 | ← → | one operation back or forward |
+| Home | back to the start |
 | + - | faster or slower |
 | 1 2 3 4 | the same numbers sorted again with `--simple`, `--medium`, `--complex`, `--adaptive` |
 | s | another size: 5, 10, 50, 100 or 500 numbers |
@@ -109,15 +110,17 @@ its operations, the operations per number and their level, the strategy and clas
 | Option | Effect |
 |---|---|
 | `--plain` | the report line by line, instead of the full screen |
+| `--no-color` | no colors |
 | `--runs N` | runs of each benchmark (10 by default) |
 | `--seed N` | the seed of the random numbers (42 by default) |
 | `--timeout S` | seconds a run may take (10 by default) |
-| `--only STEPS` | only these steps, comma separated: `errors,sorted,small,random,bench,checker,leaks,info` |
+| `--only STEPS` | only these steps, comma separated: `errors,sorted,small,random,strategies,complexity,bench,bench_mode,checker,leaks,info` |
 | `--no-valgrind`, `--no-norm` | skip the leaks, the norm |
 | `--lang en\|fr` | the language; by default the one of 42pal (`~/.42pal/settings.json`), else English |
 | `--visualize` | build push_swap and open the visualizer at once (`--size N`: its numbers at first, 100 by default) |
 | `--json FILE` | the results in JSON |
 | `--stream` | each event on a line of JSON, as it comes |
+| `--version` | the version |
 
 The exit code is `0` when everything passes, `1` when something fails, `2` for a wrong use.
 
