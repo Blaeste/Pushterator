@@ -35,9 +35,10 @@ LEAK = "leak"
 # complexity has no case: it is measured on the runs of the strategies.
 STEPS = ("errors", "sorted", "small", "random", "strategies", "complexity", "bench", "bench_mode", "checker",
 	"leaks", "info")
-# The selectors of the subject, and the regimes of disorder of the adaptive strategy.
+# The selectors of the subject, and the regimes of disorder of the adaptive strategy with the disorder their
+# cases are made with: well inside each regime of the subject (see pswap.disorder), never on a threshold.
 STRATEGIES = ("simple", "medium", "complex", "adaptive")
-REGIMES = (("low", 0.1), ("medium", 0.35), ("high", 0.5))
+REGIMES = (("low", 0.1), ("medium", 0.35), ("high", 0.75))
 
 @dataclass(frozen=True)
 class Case:
