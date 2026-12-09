@@ -18,7 +18,7 @@ from pswap.cases import (BENCH, BENCH_MODE, CHECK_KO, CHECK_OK, ERROR, INFO, LEA
 	STEPS, STRATEGIES, build_cases)
 from pswap.disorder import disorder, regime
 from pswap.i18n import t
-from pswap.run import run_program
+from pswap.run import run_program, too_long_text
 from pswap.stacks import OPERATIONS, parse_operations, replay
 
 @dataclass
@@ -110,8 +110,9 @@ def run_suite(program, checker=None, valgrind=None, seed=42, runs=10, timeout=10
 			return judge_leak(case, run, timeout * VALGRIND_SLOWER)
 		if case.expects == PIPE:
 			first = run_program(program, case.args, timeout=timeout)
-			operations, wrong = parse_operations(first.stdout)
-			if first.failed or first.timed_out or first.signal or wrong is not None:
+			# Too much output is never read.
+			operations, wrong = ([], None) if first.too_long else parse_operations(first.stdout)
+			if first.failed or first.too_long or first.timed_out or first.signal or wrong is not None:
 				return Result(case.name, "FAIL", t("push_swap gives no list of operations to check"), first.ms)
 			sorted_ = replay(case.numbers, operations).sorted
 			case = replace(case, expects=CHECK_OK if sorted_ else CHECK_KO, stdin=first.stdout)
@@ -154,6 +155,8 @@ def judge(case, run, timeout=10):
 	result = lambda status, detail="", **more: Result(case.name, status, detail, run.ms, **more)  # noqa: E731
 	if run.failed:
 		return result("CRASH", t("could not start: {error}", error=run.failed))
+	if run.too_long:
+		return result("FAIL", too_long_text(run.too_long))
 	if run.timed_out:
 		return result("TIMEOUT", t("more than {seconds} s", seconds=timeout))
 	if run.signal:
@@ -334,6 +337,8 @@ def judge_leak(case, run, timeout):
 	result = lambda status, detail="": Result(case.name, status, detail, run.ms)  # noqa: E731
 	if run.failed:
 		return result("CRASH", t("could not start: {error}", error=run.failed))
+	if run.too_long:
+		return result("FAIL", too_long_text(run.too_long))
 	if run.timed_out:
 		return result("TIMEOUT", t("more than {seconds} s under valgrind", seconds=timeout))
 	if run.signal:

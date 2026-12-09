@@ -1,16 +1,18 @@
 """The cases of push_swap and what Pushterator says of each run, with the fake programs of tests/fakes.py."""
 
 import tempfile
+import time
 import unittest
 from itertools import permutations
+from unittest import mock
 
 from pswap import scale
-from pswap.cases import BENCH_MODE, Case, build_cases, naive_operations
+from pswap.cases import BENCH_MODE, NO_OPERATION, Case, build_cases, naive_operations
 from pswap.disorder import disorder, regime
-from pswap.run import Run
+from pswap.run import Run, too_long_text
 from pswap.stacks import OPERATIONS
-from pswap.suite import Result, judge, judge_all, measure_complexity, run_suite
-from tests.fakes import make_push_swap
+from pswap.suite import Result, judge, judge_all, judge_leak, measure_complexity, run_suite
+from tests.fakes import make_checker, make_push_swap
 
 def by_name(results):
 	return {result.name: result for result in results if isinstance(result, Result)}
@@ -150,6 +152,28 @@ class TestBrokenPrograms(FakeTestCase):
 	def test_a_timeout(self):
 		results = self.results("slow", timeout=0.3, steps=("sorted",))
 		self.assertEqual(results["sorted/one_number"].status, "TIMEOUT")
+
+	@mock.patch("pswap.run.MAX_OUTPUT", 1 << 16)
+	def test_too_much_output_fails_long_before_the_timeout(self):
+		start = time.monotonic()
+		results = self.results("flood", timeout=10, steps=("sorted",))
+		self.assertLess(time.monotonic() - start, 5)
+		self.assertEqual(self.statuses(results, "sorted"), {"FAIL"})
+		self.assertEqual({result.detail for result in results.values()}, {too_long_text(1 << 16)})
+
+	@mock.patch("pswap.run.MAX_OUTPUT", 1 << 16)
+	def test_too_much_output_gives_the_checker_nothing_to_check(self):
+		program = make_push_swap(self.folder, "flood")
+		checker = make_checker(self.folder)
+		results = by_name(run_suite(program, checker=checker, seed=7, runs=2, timeout=10, steps=("checker",)))
+		self.assertEqual(results["checker/with_push_swap_100"].status, "FAIL")
+
+	def test_too_much_output_is_never_judged(self):
+		case = Case("sorted/one_number", ("42",), NO_OPERATION)
+		result = judge(case, Run("", "", too_long=1 << 16))
+		self.assertEqual((result.status, result.detail), ("FAIL", too_long_text(1 << 16)))
+		result = judge_leak(case, Run("", "", too_long=1 << 16), 100)
+		self.assertEqual((result.status, result.detail), ("FAIL", too_long_text(1 << 16)))
 
 	def test_an_operation_that_does_not_exist(self):
 		results = self.results("garbage", steps=("small",))

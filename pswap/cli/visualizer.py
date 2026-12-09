@@ -24,7 +24,7 @@ import re
 from pswap import scale
 from pswap.disorder import disorder, with_disorder
 from pswap.i18n import N_, t
-from pswap.run import run_program
+from pswap.run import run_program, too_long_text
 from pswap.stacks import OPERATIONS, Stacks, parse_operations
 
 GRADIENT = ["#5eead4", "#67e8f9", "#7dd3fc", "#93c5fd", "#a5b4fc", "#c4b5fd", "#d8b4fe"]
@@ -174,9 +174,11 @@ class VisualizerScreen(Screen):
 		"""push_swap on the numbers (with the strategy chosen): its operations, or why there are none."""
 		args = ([f"--{self.strategy}"] if self.strategy else []) + [str(number) for number in self.numbers]
 		run = run_program(self.program, args, timeout=self.timeout)
-		operations, wrong = parse_operations(run.stdout)
-		if run.failed or run.timed_out or run.signal:
-			error = run.failed or (t("more than {seconds} s", seconds=self.timeout) if run.timed_out else run.signal)
+		# Too much output is never read.
+		operations, wrong = ([], None) if run.too_long else parse_operations(run.stdout)
+		if run.failed or run.too_long or run.timed_out or run.signal:
+			error = run.failed or (too_long_text(run.too_long) if run.too_long else
+				t("more than {seconds} s", seconds=self.timeout) if run.timed_out else run.signal)
 		elif wrong is not None:
 			error = t("line {line}: {found} is not an operation", line=wrong[0], found=repr(wrong[1]))
 		elif "Error" in run.stderr:

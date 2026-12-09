@@ -15,6 +15,7 @@ each operation on the standard error. A mode breaks it in one way:
 	no_newline         writes Error without its newline
 	crash              killed by SIGSEGV
 	slow               sleeps 30 s
+	flood              writes ra forever
 	garbage            writes an operation that does not exist
 	unsorted           forgets the last operation
 	chatty             prints sa sa on a sorted list, and with no argument
@@ -48,6 +49,9 @@ if MODE == "crash":
 	os.kill(os.getpid(), 11)
 if MODE == "slow":
 	time.sleep(30)
+if MODE == "flood":
+	while True:
+		os.write(1, b"ra\n" * 1024)
 if MODE == "stderr_always":
 	sys.stderr.write("debug: starting\n")
 args = sys.argv[1:]

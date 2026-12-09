@@ -27,7 +27,9 @@ class TestLeaks(unittest.TestCase):
 		source = self.folder / f"{name}.c"
 		source.write_text(PROGRAMS[name])
 		binary = self.folder / name
-		subprocess.run(["cc", "-g", "-o", str(binary), str(source)], check=True)
+		# Built in its folder, from its bare name: valgrind then says "use_after_free.c:7" wherever the folder is
+		# (from a full path under /tmp, it says "tmpXXXX/use_after_free.c:7").
+		subprocess.run(["cc", "-g", "-o", name, source.name], cwd=self.folder, check=True)
 		return binary
 
 	def results(self, name):
