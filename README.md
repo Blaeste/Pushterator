@@ -147,3 +147,5 @@ The tests use fake push_swap programs written in Python (naive sorts, never a re
 projects. The interface uses textual and rich, copied into `vendor/` (see
 [vendor/README.md](vendor/README.md)); the core (`pswap/` outside `cli/`) is standard library only. The
 plan, in French, is in [docs/plans/pushterator.md](docs/plans/pushterator.md).
+
+Before a pull request, read [CONTRIBUTING.md](CONTRIBUTING.md).
