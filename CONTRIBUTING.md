@@ -1,14 +1,16 @@
 # Contributing to Pushterator
 
-Pushterator is a tester for the push_swap project of 42. Bug reports, ideas and pull requests are welcome, in
-English or in French. By taking part, you agree to follow the [code of conduct](CODE_OF_CONDUCT.md).
+Thanks for your help. Pushterator, a tester for the push_swap project of 42, is a personal project: fixes and
+ideas are welcome as issues or pull requests, and the maintainer decides what goes in. Issues and pull requests
+may be written in English or French.
 
 ## Before you start
 
-- Open an issue first for anything big: a new check, a change in what passes or fails, a new option. A small
-  fix can go straight to a pull request.
-- A security problem goes through [SECURITY.md](SECURITY.md), never a public issue.
-- For a wrong verdict, give the command you ran, what Pushterator said and what you expected.
+- For anything bigger than a small fix (a new check, a change in what passes or fails, a new option), open an
+  issue first, so we agree on it before you write code.
+- A wrong verdict: open an issue with the command you ran, what Pushterator said, what you expected and what
+  `./pushterator --version` prints.
+- A security problem: never in a public issue. See [SECURITY.md](SECURITY.md).
 
 ## Set up
 
@@ -18,36 +20,52 @@ cd pushterator
 ./pushterator --help
 ```
 
-Nothing to install: Python 3.10 or newer, `make` and `cc`. It runs on Linux, WSL and macOS. valgrind and
-norminette are optional: without them, their checks are skipped.
+- You need Python 3.10 or newer, `make` and `cc`. It runs on Linux, WSL and macOS. With valgrind and
+  norminette installed, their checks run too (they are skipped without them).
+- Nothing to install: the core (`pswap/` outside `pswap/cli/`) uses the standard library only, and the display
+  libraries are bundled in `vendor/`. Do not update or change `vendor/` in a pull request (see
+  [vendor/README.md](vendor/README.md)).
 
-The interface uses textual and rich, copied into `vendor/` (see [vendor/README.md](vendor/README.md)). Don't
-update `vendor/` in a pull request: open an issue instead. The core (`pswap/` outside `cli/`) is standard
-library only, and must stay that way.
+## Check your change
 
-## Check before a pull request
-
-From the root of the repository:
+Run the tests from the root of the repository, on Python 3.10 and on a recent Python 3:
 
 ```sh
 python3 -W error::ResourceWarning -m unittest
-python3 -W error::ResourceWarning -m unittest tests.test_project    # one module
 ```
 
-Run them with Python 3.10 (the version of the campus machines) and with a recent 3.x. There is no CI: the
-tests are run by hand, so say in the pull request what you ran.
+To run one module only:
 
-## Rules of the repository
+```sh
+python3 -W error::ResourceWarning -m unittest tests.test_project
+```
 
-- Never commit a working push_swap. The tests use fake push_swap programs written in Python, with naive
-  sorts (`tests/fakes.py`), and small C projects that do nothing useful.
-- Never commit the subject PDF.
-- `--json` and `--stream` are read by [42pal](https://github.com/Blaeste/42pal) (`"format": 1`, the contract
-  of [libfterator](https://github.com/Blaeste/Libfterator)). A change there needs a matching change in 42pal.
-- The panel of the suites (`suites_panel` in `pswap/cli/display.py`) is drawn the same way by 42pal
-  (`tester_panel` in `pal42/cli/display.py`), Linerator and Printerator. Change all of them together.
-- Every text the user sees goes through `t()` and has its French in `pswap/locales/fr.json`;
-  `tests/test_locales.py` checks it.
-- Small, focused commits in [Conventional Commits](https://www.conventionalcommits.org/), with a full
-  sentence that says the behavior, like `fix: the class expected of the adaptive strategy comes from the
-  disorder measured, not from the name of its case`.
+If you changed a text Pushterator prints, check that it has its translation:
+
+```sh
+python3 -m unittest tests.test_locales
+```
+
+There is no CI in this repository: the tests are run by hand, so say in the pull request what you ran.
+
+## Rules of the code base
+
+- **English output.** Everything Pushterator prints is written in English in the code, through `t()`
+  (`pswap/i18n.py`), and translated in `pswap/locales/fr.json`. A new or changed text needs its French
+  translation: `tests/test_locales.py` fails until every text has one.
+- **No working push_swap.** Never commit one: the tests use fake push_swap programs written in Python, with
+  naive sorts (`tests/fakes.py`), and small C projects that do nothing useful.
+- **No subject PDF.** Never commit the subject of 42.
+- **42pal reads the output.** `--json` and `--stream` are read by [42pal](https://github.com/Blaeste/42pal)
+  (`"format": 1`, the contract of [libfterator](https://github.com/Blaeste/Libfterator)): a change there needs
+  a matching change in 42pal.
+- **The panel of the suites is shared.** `suites_panel` in `pswap/cli/display.py` is drawn the same way by
+  42pal (`tester_panel` in `pal42/cli/display.py`), Linerator and Printerator: change all of them together.
+- **Small, focused commits** in the [Conventional Commits](https://www.conventionalcommits.org/) format
+  (`feat`, `fix`, `docs`, `test`...), in English, whose subject is a full sentence that says the behavior. For
+  example: `fix: the class expected of the adaptive strategy comes from the disorder measured, not from the name of its case`.
+- **One topic per pull request.**
+
+## Code of conduct
+
+Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).
