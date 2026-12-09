@@ -23,8 +23,8 @@ cd pushterator
 - You need Python 3.10 or newer, `make` and `cc`. It runs on Linux, WSL and macOS. With valgrind and
   norminette installed, their checks run too (they are skipped without them).
 - Nothing to install: the core (`pswap/` outside `pswap/cli/`) uses the standard library only, and the display
-  libraries are bundled in `vendor/`. Do not update or change `vendor/` in a pull request (see
-  [vendor/README.md](vendor/README.md)).
+  libraries are bundled in `vendor/`. `vendor/` is updated by the maintainer only, as
+  [vendor/README.md](vendor/README.md) describes: if something there needs a change, open an issue.
 
 ## Check your change
 
