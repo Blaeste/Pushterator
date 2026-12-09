@@ -149,3 +149,8 @@ projects. The interface uses textual and rich, copied into `vendor/` (see
 plan, in French, is in [docs/plans/pushterator.md](docs/plans/pushterator.md).
 
 Before a pull request, read [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+Pushterator is under the MIT license: see [LICENSE](LICENSE). The libraries in `vendor/` keep their own
+licenses, in [vendor/LICENSES/](vendor/LICENSES/).
