@@ -1,18 +1,24 @@
-"""The ./pushterator launcher on older systems: an older python3 is told plainly.
+"""The ./pushterator launcher on older systems: an older python3 is told plainly, and readlink -f is not needed.
 
-macOS's own python3 (Xcode tools) is 3.9. None is on this machine: a
-python3 first in PATH plays it.
+macOS's own python3 (Xcode tools) is 3.9, and its readlink has no -f before
+macOS 12.3. Neither is on this machine: a python3 and a readlink first in
+PATH play them. The folder of the launcher is checked on a copy of it, next
+to a stand-in pswap that says where it is, where it runs and its arguments;
+then once on the real one.
 """
 
 import ast
+import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+from pswap import __version__
 from pswap.__main__ import too_old_python
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -20,9 +26,23 @@ LAUNCHER = ROOT / "pushterator"
 MAIN = ROOT / "pswap" / "__main__.py"
 TOO_OLD = "Pushterator needs Python 3.10 or newer; python3 here is 3.9.6.\n"
 
+# readlink as on macOS before 12.3: -f is an illegal option.
+BSD_READLINK = """#!/bin/sh
+for arg in "$@"; do
+	case $arg in
+		--) break ;;
+		-*f*) echo "readlink: illegal option -- f" >&2; echo "usage: readlink [-n] [file ...]" >&2; exit 1 ;;
+	esac
+done
+exec {readlink} "$@"
+"""
+# The python3 of the tests (sys.executable), whatever comes first in PATH.
+PYTHON3 = '#!/bin/sh\nexec {python} "$@"\n'
 # A python3 that says it is 3.9.6: the sitecustomize of its folder, run at its start, changes sys.version_info.
 OLD_PYTHON3 = '#!/bin/sh\nPYTHONPATH={folder}${{PYTHONPATH:+:$PYTHONPATH}}\nexport PYTHONPATH\nexec {python} "$@"\n'
 SITECUSTOMIZE = 'import sys\nsys.version_info = (3, 9, 6, "final", 0)\n'
+# The stand-in pswap: where it is, where it runs, its arguments.
+STAND_IN = "import json, os, sys\nprint(json.dumps([__file__, os.getcwd(), sys.argv[1:]]))\n"
 
 def write_script(path, text):
 	path.write_text(text, encoding="utf-8")
@@ -86,6 +106,90 @@ class TestAnOlderPython(unittest.TestCase):
 	def test_python3_m_pswap_says_it_too(self):
 		done = run(["python3", "-m", "pswap"], self.tmp, first_in_path(self.old, PYTHONPATH=str(ROOT)))
 		self.assertEqual((done.returncode, done.stdout, done.stderr), (1, "", TOO_OLD))
+
+class TestTheFolderOfTheLauncher(unittest.TestCase):
+	"""The launcher finds its folder with no readlink -f, through any symlinks, and runs in the folder it was run in."""
+
+	def setUp(self):
+		tmp = tempfile.TemporaryDirectory()
+		self.addCleanup(tmp.cleanup)
+		self.tmp = Path(tmp.name).resolve()
+		real_readlink = shutil.which("readlink")
+		self.assertIsNotNone(real_readlink)
+		self.bin = fake_folder(self.tmp, "bin", readlink=BSD_READLINK.format(readlink=shlex.quote(real_readlink)),
+			python3=PYTHON3.format(python=shlex.quote(sys.executable)))
+		self.env = first_in_path(self.bin)
+		# A copy of the launcher, in a folder with a space, next to the stand-in.
+		self.folder = self.tmp / "the clone"
+		(self.folder / "pswap").mkdir(parents=True)
+		shutil.copy2(LAUNCHER, self.folder / "pushterator")
+		(self.folder / "pswap" / "__init__.py").write_text("", encoding="utf-8")
+		(self.folder / "pswap" / "__main__.py").write_text(STAND_IN, encoding="utf-8")
+		self.launcher = self.folder / "pushterator"
+		self.elsewhere = self.tmp / "else where"
+		self.elsewhere.mkdir()
+
+	def link(self, path, target):
+		"""A symlink at `path` (its folders made) to `target`, kept as it is: relative if it is."""
+		path.parent.mkdir(parents=True, exist_ok=True)
+		path.symlink_to(target)
+		return path
+
+	def assertRunsTheCopy(self, script, cwd=None, env=None):
+		"""Run with two arguments: the stand-in runs, from the folder of the copy, in `cwd`, with both."""
+		cwd = cwd or self.elsewhere
+		done = run([script, "two words", "--plain"], cwd, env or self.env)
+		self.assertEqual(done.returncode, 0, done.stderr)
+		self.assertEqual(json.loads(done.stdout),
+			[str(self.folder / "pswap" / "__main__.py"), str(cwd), ["two words", "--plain"]])
+
+	def test_the_fake_readlink_has_no_f(self):
+		"""As on macOS before 12.3: the launcher as it was, readlink -f, fails with it."""
+		done = run(["readlink", "-f", "--", self.launcher], self.tmp, self.env)
+		self.assertEqual((done.returncode, done.stdout), (1, ""))
+		self.assertIn("illegal option -- f", done.stderr)
+		link = self.link(self.tmp / "link", "the clone/pushterator")
+		done = run(["readlink", "--", link], self.tmp, self.env)
+		self.assertEqual((done.returncode, done.stdout), (0, "the clone/pushterator\n"))
+
+	def test_run_by_its_path_from_another_folder(self):
+		self.assertRunsTheCopy(self.launcher)
+
+	def test_run_by_a_relative_path(self):
+		self.assertRunsTheCopy("the clone/pushterator", cwd=self.tmp)
+
+	def test_run_from_its_own_folder(self):
+		self.assertRunsTheCopy("./pushterator", cwd=self.folder)
+
+	def test_through_a_symlink(self):
+		"""Like ~/bin/pushterator."""
+		self.assertRunsTheCopy(self.link(self.tmp / "my bin" / "pushterator", self.launcher))
+
+	def test_through_a_relative_symlink(self):
+		self.assertRunsTheCopy(self.link(self.tmp / "my bin" / "pushterator", "../the clone/pushterator"))
+
+	def test_through_two_symlinks(self):
+		first = self.link(self.tmp / "my bin" / "pushterator", "../the clone/pushterator")
+		self.assertRunsTheCopy(self.link(self.tmp / "other bin" / "tester", "../my bin/pushterator"))
+		self.assertRunsTheCopy(self.link(self.tmp / "abs" / "tester", first))
+
+	def test_through_a_relative_symlink_in_a_linked_folder(self):
+		"""Its .. starts from the real folder of the link, not from the path it was run by."""
+		self.link(self.tmp / "deep" / "er" / "pushterator", "../../the clone/pushterator")
+		short = self.link(self.tmp / "short", self.tmp / "deep" / "er")
+		self.assertRunsTheCopy(short / "pushterator")
+
+	def test_a_relative_path_with_cdpath_set(self):
+		"""cd would go to the folder of the same name in CDPATH, and print it."""
+		(self.tmp / "decoy" / "the clone").mkdir(parents=True)
+		env = {**self.env, "CDPATH": str(self.tmp / "decoy")}
+		self.assertRunsTheCopy("the clone/pushterator", cwd=self.tmp, env=env)
+
+	def test_the_real_launcher_through_two_symlinks(self):
+		first = self.link(self.tmp / "my bin" / "pushterator", LAUNCHER)
+		second = self.link(self.tmp / "other bin" / "tester", os.path.relpath(first, self.tmp / "other bin"))
+		done = run([second, "--version"], self.elsewhere, self.env)
+		self.assertEqual((done.returncode, done.stdout, done.stderr), (0, f"pushterator {__version__}\n", ""))
 
 if __name__ == "__main__":
 	unittest.main()
