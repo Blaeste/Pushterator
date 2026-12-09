@@ -66,6 +66,9 @@ There is no CI in this repository: the tests are run by hand, so say in the pull
   example: `fix: the class expected of the adaptive strategy comes from the disorder measured, not from the name of its case`.
 - **One topic per pull request.**
 
-## Code of conduct
+## Code of conduct and license
 
 Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).
+
+By sending a pull request, you agree that your contribution is released under the MIT license of this
+repository, in [LICENSE](LICENSE).
