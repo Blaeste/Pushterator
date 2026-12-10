@@ -14,6 +14,7 @@ so that nothing imports in a circle:
   engine (test_project): every tester has them, with that API.
 """
 
+from . import cases
 from .i18n import N_, t
 
 # The project of the subject, as the student names it.
@@ -44,6 +45,9 @@ def json_extra(report):
 	return {"bench": {str(size): {"runs": run.runs, "best": run.best, "average": run.average, "worst": run.worst,
 		"level": run.level, "counts": run.counts} for size, run in bench.items()}}
 
+# The steps of --only, in their order.
+STEPS = cases.STEPS
+
 # What the tests are doing, in the counter (the phase events of engine.test_project).
 PHASES = {
 	"errors": N_("errors"),
@@ -67,6 +71,34 @@ FOLDER_LABEL = N_("Folder of your push_swap")
 LOOKING = N_("Looking for your push_swap… {count} found")
 NOT_FOUND = N_("No push_swap found: type its path, or browse from ~/.")
 IS_PROJECT = N_("✓ a push_swap project: Enter tests it")
+
+def add_run_arguments(parser):
+	"""The options of the run, after --lang in --help."""
+	parser.add_argument("--seed", type=int, default=42, help="the seed of the random numbers (default: 42)")
+	parser.add_argument("--runs", type=int, default=10, help="runs of each benchmark (default: 10)")
+	parser.add_argument("--timeout", type=float, default=10, help="seconds a run may take (default: 10)")
+	parser.add_argument("--no-valgrind", action="store_true", help="no leak check")
+
+def add_tool_arguments(parser):
+	"""--visualize, which every tester has (it opens the tool at once, run_tool), and the options of the tool: last."""
+	parser.add_argument("--visualize", action="store_true", help="build push_swap and open the visualizer at once")
+	parser.add_argument("--size", type=int, default=100, help="the numbers of the visualizer at first (default: 100)")
+
+def check_arguments(parser, args):
+	"""What argparse cannot check: parser.error says it, with the code 2."""
+	if args.runs < 1 or args.timeout <= 0 or args.size < 1:
+		parser.error("--runs, --timeout and --size must be positive")
+
+def options(args):
+	"""What engine.test_project needs, from the command line."""
+	return dict(seed=args.seed, runs=args.runs, timeout=args.timeout,
+		valgrind=None if args.no_valgrind else "valgrind", norminette="" if args.no_norm else "norminette",
+		steps=args.only)
+
+def run_tool(args):
+	"""--visualize: build push_swap and open the visualizer at once; return the exit code."""
+	from .cli.visualizer import run_visualizer
+	return run_visualizer(args)
 
 # The tool the v key opens on a report: its hint at the bottom of the run screen, its binding, its look (in cli/).
 TOOL_HINT = N_("visualize")
