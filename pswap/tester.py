@@ -19,6 +19,8 @@ PROJECT = "push_swap"
 # The line under the usage of --help.
 DESCRIPTION = "A tester of push_swap (subject of 2026)."
 
+# What make builds at the root of the project: never copied, so that make starts from nothing (checks.Workspace).
+BUILT = ("push_swap", "checker")
 # The file names that make a folder worth asking looks_like_project (find.iter_projects).
 MARKERS = ("Makefile", "makefile")
 
