@@ -46,6 +46,7 @@ COPIED = (
 	"{package}/cli/display.py",
 	"{package}/cli/tui.py",
 	"{package}/cli/tui.tcss",
+	"{package}/locales/kit/fr.json",
 	"tests/test_kit.py",
 	"CODE_OF_CONDUCT.md",
 	"LICENSE",
@@ -56,6 +57,7 @@ FOLDERS = ("vendor",)
 RENAMED = (
 	"{name}",
 	"tests/test_launcher.py",
+	"tests/test_locales.py",
 	"SECURITY.md",
 )
 # The engine of libfterator that Linerator and Printerator build their test program with, copied as it is.

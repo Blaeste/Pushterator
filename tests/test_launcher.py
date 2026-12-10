@@ -1,4 +1,6 @@
-"""The ./pushterator launcher on older systems: an older python3 is told plainly, and readlink -f is not needed.
+"""Kit file, renamed for each tester: change it where KIT.sha256 says the kit comes from, then run tools/sync_kit.py.
+
+The ./pushterator launcher on older systems: an older python3 is told plainly, and readlink -f is not needed.
 
 macOS's own python3 (Xcode tools) is 3.9, and its readlink has no -f before
 macOS 12.3. Neither is on this machine: a python3 and a readlink first in
