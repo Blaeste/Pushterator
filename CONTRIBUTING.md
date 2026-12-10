@@ -51,16 +51,26 @@ There is no CI in this repository: the tests are run by hand, so say in the pull
 ## Rules of the code base
 
 - **English output.** Everything Pushterator prints is written in English in the code, through `t()`
-  (`pswap/i18n.py`), and translated in `pswap/locales/fr.json`. A new or changed text needs its French
-  translation: `tests/test_locales.py` fails until every text has one.
+  (`pswap/i18n.py`), and translated in `pswap/locales/fr.json`, or in `pswap/locales/kit/fr.json` for the
+  texts of the kit. A new or changed text needs its French translation: `tests/test_locales.py` fails until
+  every text has one.
+- **The kit is shared.** The files `KIT.sha256` lists are the same in Pushterator,
+  [Linerator](https://github.com/Blaeste/Linerator) and [Printerator](https://github.com/Blaeste/Printerator)
+  (each Python one says so on its first line), apart from the launcher, its test, `tests/test_locales.py` and
+  `SECURITY.md`, renamed for each. What differs between the testers is in each one's `tester.py`. Pushterator
+  is the reference: change a kit file here, then run `tools/sync_kit.py --self` (`tests/test_kit.py` fails
+  until you do) and commit. Then `tools/sync_kit.py <a clone of Linerator or Printerator>` copies the kit
+  there and writes its `KIT.sha256` (add `--engine <a clone of libfterator>` for the C engine they share with
+  libfterator); look at the diff, run its tests and commit there. Never change a kit file in Linerator or
+  Printerator: their `tests/test_kit.py` fails.
 - **No working push_swap.** Never commit one: the tests use fake push_swap programs written in Python, with
   naive sorts (`tests/fakes.py`), and small C projects that do nothing useful.
 - **No subject PDF.** Never commit the subject of 42.
 - **42pal reads the output.** `--json` and `--stream` are read by [42pal](https://github.com/Blaeste/42pal)
   (`"format": 1`, the contract of [libfterator](https://github.com/Blaeste/Libfterator)): a change there needs
   a matching change in 42pal.
-- **The panel of the suites is shared.** `suites_panel` in `pswap/cli/display.py` is drawn the same way by
-  42pal (`tester_panel` in `pal42/cli/display.py`), Linerator and Printerator: change all of them together.
+- **The panel of the suites is shared.** `suites_panel` in `pswap/cli/display.py`, a file of the kit, is drawn
+  the same way by 42pal (`tester_panel` in `pal42/cli/display.py`): change both together.
 - **Small, focused commits** in the [Conventional Commits](https://www.conventionalcommits.org/) format
   (`feat`, `fix`, `docs`, `test`...), in English, whose subject is a full sentence that says the behavior. For
   example: `fix: the class expected of the adaptive strategy comes from the disorder measured, not from the name of its case`.
