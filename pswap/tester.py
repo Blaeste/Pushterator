@@ -26,3 +26,16 @@ def looks_like_project(folder):
 	"""True when `folder` has a Makefile that speaks of push_swap."""
 	from .find import makefile_mentions
 	return makefile_mentions(folder, "push_swap")
+
+def notes(report):
+	"""What the report says besides the tests, in the JSON and at the end of the report: nothing here.
+
+	The benchmarks are in "bench" and drawn from "suites": the notes would say them twice.
+	"""
+	return []
+
+def json_extra(report):
+	"""What the JSON adds after "tests": the benchmarks ("bench"; empty when nothing ran, report None)."""
+	bench = report.bench if report is not None else {}
+	return {"bench": {str(size): {"runs": run.runs, "best": run.best, "average": run.average, "worst": run.worst,
+		"level": run.level, "counts": run.counts} for size, run in bench.items()}}
