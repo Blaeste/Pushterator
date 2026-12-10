@@ -13,16 +13,16 @@ import os
 import sys
 from pathlib import Path
 
-from pswap import __version__, i18n
+from pswap import NAME, __version__, i18n, tester
 from pswap.cases import STEPS
 
 # Where 42pal keeps its settings: Pushterator speaks the language chosen there.
 PAL42_SETTINGS = Path.home() / ".42pal" / "settings.json"
 
 def parse_args(argv):
-	parser = argparse.ArgumentParser(prog="pushterator", description="A tester of push_swap (subject of 2026).")
-	parser.add_argument("folder", nargs="?", help="the folder of the push_swap project (asked when not given)")
-	parser.add_argument("--version", action="version", version=f"pushterator {__version__}")
+	parser = argparse.ArgumentParser(prog=NAME, description=tester.DESCRIPTION)
+	parser.add_argument("folder", nargs="?", help=f"the folder of the {tester.PROJECT} project (asked when not given)")
+	parser.add_argument("--version", action="version", version=f"{NAME} {__version__}")
 	parser.add_argument("--plain", action="store_true", help="the report line by line, instead of the full screen")
 	parser.add_argument("--no-color", action="store_true", help="no colors")
 	parser.add_argument("--json", metavar="FILE", help="write the results in JSON")

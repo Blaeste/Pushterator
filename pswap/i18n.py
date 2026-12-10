@@ -1,7 +1,9 @@
-"""The languages of Pushterator: each text in the language chosen.
+"""Kit file, the same in Pushterator, Linerator and Printerator: change it in Pushterator, then run tools/sync_kit.py.
+
+The languages of the tester: each text in the language chosen.
 
 In the code, a text to translate is t("English text {field}", field=value).
-pswap/locales/<code>.json maps each English text to its translation, with
+<package>/locales/<code>.json maps each English text to its translation, with
 "_name": the name of the language in itself, for the menu. English needs
 no file: it is the key. A text a catalog lacks, or gets wrong, stays in
 English: nothing breaks, and the tests say what is missing.
