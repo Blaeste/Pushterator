@@ -209,3 +209,16 @@ class TestTheDisclaimer(TuiTestCase):
 		from pswap.cli.display import report_lines
 		lines = report_lines(Report(project=self.project))
 		self.assertIn("not an oracle", lines[-1].plain)
+
+class TestTheCounter(unittest.TestCase):
+	"""The counter of a run (display.Progress): a warning is to look at, not a failure, like in the panel and the verdict."""
+
+	def test_a_warning_is_not_counted_as_ko(self):
+		from pswap.cli.display import Progress
+		progress = Progress()
+		progress.update("step", {"step": "tests"})
+		progress.update("plan", {"tests": 4})
+		for status in ("PASS", "WARN", "INFO", "FAIL"):
+			progress.update("test", {"name": "size_3/run", "status": status, "detail": "", "ms": 1})
+		self.assertEqual((progress.done, progress.bad), (4, 1))
+		self.assertTrue(progress.text().endswith(" 1 KO"), progress.text())

@@ -316,7 +316,7 @@ class Progress:
 			self.total = data["tests"]
 		elif kind == "test":
 			self.done += 1
-			self.bad += data["status"] not in ("PASS", "INFO")
+			self.bad += data["status"] not in ("PASS", "INFO", "WARN")
 
 	def text(self, name="pushterator"):
 		if self.step == "subject":
