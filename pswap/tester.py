@@ -18,3 +18,11 @@ so that nothing imports in a circle:
 PROJECT = "push_swap"
 # The line under the usage of --help.
 DESCRIPTION = "A tester of push_swap (subject of 2026)."
+
+# The file names that make a folder worth asking looks_like_project (find.iter_projects).
+MARKERS = ("Makefile", "makefile")
+
+def looks_like_project(folder):
+	"""True when `folder` has a Makefile that speaks of push_swap."""
+	from .find import makefile_mentions
+	return makefile_mentions(folder, "push_swap")
