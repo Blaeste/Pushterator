@@ -14,6 +14,8 @@ so that nothing imports in a circle:
   engine (test_project): every tester has them, with that API.
 """
 
+from .i18n import N_, t
+
 # The project of the subject, as the student names it.
 PROJECT = "push_swap"
 # The line under the usage of --help.
@@ -41,3 +43,56 @@ def json_extra(report):
 	bench = report.bench if report is not None else {}
 	return {"bench": {str(size): {"runs": run.runs, "best": run.best, "average": run.average, "worst": run.worst,
 		"level": run.level, "counts": run.counts} for size, run in bench.items()}}
+
+# What the tests are doing, in the counter (the phase events of engine.test_project).
+PHASES = {
+	"errors": N_("errors"),
+	"sorted": N_("already sorted"),
+	"small": N_("small lists"),
+	"random": N_("random sizes"),
+	"strategies": N_("strategies"),
+	"complexity": N_("complexity"),
+	"bench": N_("benchmarks"),
+	"bench_mode": "--bench",
+	"checker": N_("checker (bonus)"),
+	"leaks": N_("leaks (valgrind)"),
+	"info": N_("undefined cases"),
+}
+# The suites of the benchmarks, drawn as bars (bench_mode is the report of --bench, another suite).
+BENCHMARKS = ("bench_100", "bench_500")
+
+# The home screen of the full screen: under the logo, above the folder, and what the list of folders says.
+TAGLINE = N_("push_swap tester")
+FOLDER_LABEL = N_("Folder of your push_swap")
+LOOKING = N_("Looking for your push_swap… {count} found")
+NOT_FOUND = N_("No push_swap found: type its path, or browse from ~/.")
+IS_PROJECT = N_("✓ a push_swap project: Enter tests it")
+
+# The tool the v key opens on a report: its hint at the bottom of the run screen, its binding, its look (in cli/).
+TOOL_HINT = N_("visualize")
+TOOL_BINDING = "Visualizer"
+TOOL_CSS = "visualizer.tcss"
+
+def tool_options(args):
+	"""What the tool needs from the command line, given to the full screen (TesterApp(**options)): nothing here."""
+	return {}
+
+def open_tool(app, report):
+	"""v on a report: the visualizer on the worst run of the benchmark of 100, with the push_swap built (or 100 numbers)."""
+	import random
+
+	from .cases import build_cases
+	from .cli.visualizer import VisualizerScreen
+	workspace = getattr(report, "workspace", None)
+	program = workspace.program("push_swap") if workspace is not None else None
+	if program is None:
+		app.notify(t("The visualizer needs push_swap built: run the tests first."), severity="warning")
+		return
+	runs = [result for result in report.results if result.suite == "bench_100" and result.ops is not None]
+	if runs:
+		worst = max(runs, key=lambda result: result.ops)
+		cases = build_cases(report.seed, app.options.get("runs", 10))["bench"]
+		numbers = [int(arg) for arg in next(case.args for case in cases if case.name == worst.name)]
+	else:
+		numbers = random.Random(report.seed).sample(range(-10000, 10000), 100)
+	app.push_screen(VisualizerScreen(program, numbers))

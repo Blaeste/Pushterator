@@ -417,7 +417,7 @@ def prepare(folder):
 class VisualizerApp(App):
 	"""The visualizer alone, full screen: ./pushterator <folder> --visualize. Esc leaves."""
 
-	CSS_PATH = "tui.tcss"
+	CSS_PATH = ["tui.tcss", "visualizer.tcss"]
 	ENABLE_COMMAND_PALETTE = False
 	TITLE = "pushterator"
 	BINDINGS = [("ctrl+c", "quit", "Quit"), ("ctrl+q", "quit", "Quit")]

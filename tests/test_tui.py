@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 import pswap.cli  # noqa: F401  (puts vendor/ in Python's path)
-from pswap.cli.tui import HomeScreen, PushteratorApp, RunScreen
+from pswap.cli.tui import HomeScreen, TesterApp, RunScreen
 from pswap.engine import Report
 from pswap.project import Check
 from pswap.suite import Result
@@ -39,7 +39,7 @@ class TuiTestCase(unittest.TestCase):
 		self.settings = self.folder / "settings.json"
 
 	def app(self, folder=None, run=None):
-		app = PushteratorApp(OPTIONS, folder=folder, projects_root=self.folder, settings=self.settings, run=run)
+		app = TesterApp(OPTIONS, folder=folder, projects_root=self.folder, settings=self.settings, run=run)
 		app.animation_level = "none"
 		return app
 
@@ -88,7 +88,8 @@ class TestTheRun(TuiTestCase):
 			self.assertIn("Benchmarks", text)
 			self.assertIn("make builds push_swap", text)
 			self.assertIn("100: good", rendered(run.query_one("#header")))
-			self.assertIn("100", rendered(run.query_one("#bench")))
+			self.assertIn("100", rendered(run.query_one("#suites")))
+			self.assertEqual(run.query_one("#header").border_title, " 42pal · pushterator ")
 
 	@screen_test
 	async def test_a_folder_given_runs_at_once_and_is_kept(self):
@@ -161,7 +162,7 @@ class TestLive(TuiTestCase):
 			text = log_text(screen)
 			self.assertIn("No relink", text)
 			self.assertIn("4 operations: 3 at most", text)
-			panel = rendered(screen.query_one("#bench"))
+			panel = rendered(screen.query_one("#suites"))
 			self.assertIn("worst 650", panel)
 			self.assertIn("3 numbers", panel)
 			# The failure live with the name of its suite, like 42pal shows it.
@@ -222,3 +223,18 @@ class TestTheCounter(unittest.TestCase):
 			progress.update("test", {"name": "size_3/run", "status": status, "detail": "", "ms": 1})
 		self.assertEqual((progress.done, progress.bad), (4, 1))
 		self.assertTrue(progress.text().endswith(" 1 KO"), progress.text())
+
+class TestTheNotes(TuiTestCase):
+	"""What tester.notes says besides the tests (Pushterator: nothing) closes the report, in yellow, before the verdict."""
+
+	def test_after_the_undefined_cases_before_the_verdict(self):
+		from unittest import mock
+
+		from pswap import tester
+		from pswap.cli.display import report_lines
+		self.assertEqual(tester.notes(Report(project=self.project)), [])
+		with mock.patch.object(tester, "notes", return_value=["a note"]):
+			lines = report_lines(Report(project=self.project))
+		self.assertEqual([line.plain for line in lines[-4:-2]], ["! a note", ""])
+		self.assertEqual(str(lines[-4].style), "yellow")
+		self.assertTrue(lines[-2].plain.startswith("✓ OK"))
