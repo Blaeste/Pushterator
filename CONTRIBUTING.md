@@ -56,8 +56,8 @@ There is no CI in this repository: the tests are run by hand, so say in the pull
   every text has one.
 - **The kit is shared.** The files `KIT.sha256` lists are the same in Pushterator,
   [Linerator](https://github.com/Blaeste/Linerator) and [Printerator](https://github.com/Blaeste/Printerator)
-  (each Python one says so on its first line), apart from the launcher, its test, `tests/test_locales.py` and
-  `SECURITY.md`, renamed for each. What differs between the testers is in each one's `tester.py`. Pushterator
+  (each Python one says so on its first line), apart from the launcher, its test, `tests/test_checks.py`,
+  `tests/test_locales.py` and `SECURITY.md`, renamed for each. What differs between the testers is in each one's `tester.py`. Pushterator
   is the reference: change a kit file here, then run `tools/sync_kit.py --self` (`tests/test_kit.py` fails
   until you do) and commit. Then `tools/sync_kit.py <a clone of Linerator or Printerator>` copies the kit
   there and writes its `KIT.sha256` (add `--engine <a clone of libfterator>` for the C engine they share with
