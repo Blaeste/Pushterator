@@ -63,8 +63,8 @@ There is no CI in this repository: the tests are run by hand, so say in the pull
   there and writes its `KIT.sha256` (add `--engine <a clone of libfterator>` for the C engine they share with
   libfterator); look at the diff, run its tests and commit there. Never change a kit file in Linerator or
   Printerator: their `tests/test_kit.py` fails.
-- **No working push_swap.** Never commit one: the tests use fake push_swap programs written in Python, with
-  naive sorts (`tests/fakes.py`), and small C projects that do nothing useful.
+- **No working push_swap in C.** Never commit one: the tests use fakes written in Python, a selection sort and
+  a radix sort (`tests/fakes.py`), which nobody can hand in, and small C projects that do nothing useful.
 - **No subject PDF.** Never commit the subject of 42.
 - **42pal reads the output.** `--json` and `--stream` are read by [42pal](https://github.com/Blaeste/42pal)
   (`"format": 1`, the contract of [libfterator](https://github.com/Blaeste/Libfterator)): a change there needs
