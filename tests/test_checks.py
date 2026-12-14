@@ -1,4 +1,4 @@
-"""Kit file, renamed for each tester: change it in Pushterator, then run tools/sync_kit.py.
+"""Kit file, renamed for each tester: change it where KIT.sha256 says the kit comes from, then run tools/sync_kit.py.
 
 The checks of the kit on the Makefile: the second make builds nothing, and reading what make would do changes
 nothing in the copy.
