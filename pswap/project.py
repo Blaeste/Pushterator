@@ -81,7 +81,9 @@ def _bonus(workspace, result, code):
 # The functions of the libc the subject allows, and those the program needs to start or the compiler adds.
 ALLOWED = {"read", "write", "malloc", "free", "exit"}
 RUNTIME = {"__libc_start_main", "__cxa_finalize", "__gmon_start__", "_ITM_deregisterTMCloneTable",
-	"_ITM_registerTMCloneTable", "__stack_chk_fail", "__stack_chk_guard", "_Jv_RegisterClasses", "dyld_stub_binder"}
+	"_ITM_registerTMCloneTable", "__stack_chk_fail", "__stack_chk_guard", "_Jv_RegisterClasses", "dyld_stub_binder",
+	# read, as gcc writes it with -O when it knows the size of the array (_FORTIFY_SOURCE, on by default on Ubuntu).
+	"__read_chk"}
 # As BUILTINS: what clang turns a loop or an array set to 0 into, on a Mac only.
 MAC_BUILTINS = {"__bzero", "memset_pattern16"}
 # A compile command with -O, -O1 to -O3, -Os, -Og, -Oz or -Ofast (not -O0), even inside an if or after a mkdir.

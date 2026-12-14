@@ -718,6 +718,15 @@ c.o:
 		self.assertEqual(self.externals_of(["calloc"], "linux", program="checker").status, "WARN")
 		self.assertEqual(self.externals_of(["calloc"], "linux").status, "KO")
 
+	def test_the_read_gcc_checks_is_allowed(self):
+		# read(0, buf, n) in a char buf[16], with gcc -O2 and _FORTIFY_SOURCE: nm -D -u on the program.
+		for names, expected in ((["U __read_chk@GLIBC_2.4", "U __stack_chk_fail@GLIBC_2.4", "U write@GLIBC_2.2.5"], ("OK", "")),
+			(["U __read_chk@GLIBC_2.4", "U __printf_chk@GLIBC_2.3.4"], ("KO", "not allowed: __printf_chk")),
+			(["U __memcpy_chk@GLIBC_2.3.4"], ("KO", "not allowed: __memcpy_chk"))):
+			with self.subTest(names):
+				check = self.externals_of(names, "linux", program="checker")
+				self.assertEqual((check.status, check.detail), expected)
+
 	def test_they_stay_forbidden_on_linux(self):
 		check = self.externals_of(["__bzero", "write"], platform="linux")
 		self.assertEqual((check.status, check.detail), ("KO", "not allowed: __bzero"))
