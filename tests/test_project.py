@@ -365,6 +365,14 @@ class TestCallocInAProgram(ProjectTestCase):
 				(project / "bonus.c").write_text(CALLS_FT_CALLOC)
 				self.assertEqual(self.verdict(project)[1]["bonus.externals"].status, status)
 
+	def test_a_read_only_folder(self):
+		project = self.project("project", libft=LIBFT_MAKEFILE.replace("FLAGS", "-O2"))
+		(project / "include").mkdir()
+		(project / "include" / "push_swap.h").touch()
+		(project / "include").chmod(0o555)
+		self.addCleanup((project / "include").chmod, 0o755)
+		self.assertEqual(self.verdict(project)[0], self.ALLOWED)
+
 	def test_an_old_make_without_trace(self):
 		"""The make of a Mac (3.81) refuses --trace: the commands that are not silent are still read."""
 		fake = self.folder / "bin"
@@ -711,7 +719,7 @@ c.o:
 				self.make = {"all": command + "\ncc main.o libft/libft.a -o push_swap\n"}
 				self.assertEqual(self.externals_of(["calloc"], "linux").status, status)
 				self.assertEqual([call.args for call in self.calls.call_args_list],
-					[("-n", "-B", "all"), ("-n",), ("--trace",)][:3 if status == "WARN" else 2])
+					[("-n", "-B", "all"), ("-n",), ("--trace",)][:3 if status == "WARN" else 1])
 
 	def test_links_that_go_round_are_a_ko_not_a_crash(self):
 		(self.workspace.path / "a").symlink_to("b")
@@ -721,7 +729,7 @@ c.o:
 
 	def test_make_builds_again_only_for_calloc_and_its_copy_is_always_removed(self):
 		def folders():
-			return sorted(path.name for path in self.workspace.root.iterdir())
+			return sorted(path.name.split("-")[0] for path in self.workspace.root.iterdir())
 		self.externals_of(["write", "printf"], "linux")
 		self.calls.assert_not_called()
 		self.make = {"all": "make -C libft\n"}
@@ -739,7 +747,7 @@ c.o:
 				else:
 					with self.assertRaises(error):
 						self.externals_of(["calloc"], "linux")
-				self.assertEqual(seen, [["push_swap", "push_swap.scratch"]] * 3)
+				self.assertEqual(seen, [["push_swap", "scratch"]] * 3)
 				self.assertEqual(folders(), ["push_swap"])
 		with mock.patch("shutil.copytree", side_effect=OSError("disk full")):
 			self.assertEqual(self.externals_of(["calloc"], "linux").status, "KO")

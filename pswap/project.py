@@ -182,11 +182,13 @@ def _optimized(workspace, program):
 	if _compiles_with_o(output):
 		return True
 	try:
+		if not _stays_in(workspace.path, output):
+			return False
 		with workspace.scratch(clean=True) as scratch:
 			for rule in ((), ("bonus",)) if program == "checker" else ((),):
 				# Not with -B, that would run the + lines of the files that are up to date.
-				output += scratch.make("-n", *rule)[1]
-				if not all(_is_inside(scratch.path, folder) for folder in FOLDER.findall(output)):
+				_, output = scratch.make("-n", *rule)
+				if not _stays_in(scratch.path, output):
 					return False
 				status, built = scratch.make("--trace", *rule)
 				if status != 0:
@@ -203,9 +205,11 @@ def _compiles_with_o(output):
 	"""Whether a compile command that make printed has -O; a command may go on after a backslash."""
 	return OPTIMIZED.search(output.replace("\\\n", " ")) is not None
 
-def _is_inside(path, folder):
-	"""Whether the `folder` of a command is in the copy at `path`; no when only the shell knows it (~, $HOME)."""
-	return not set("~$`") & set(folder) and (path / folder).resolve().is_relative_to(path.resolve())
+def _stays_in(path, output):
+	"""Whether the commands that make printed go only to folders of the copy at `path`; no for ~ or $HOME, that only the
+	shell knows."""
+	return all(not set("~$`") & set(folder) and (path / folder).resolve().is_relative_to(path.resolve())
+		for folder in FOLDER.findall(output))
 
 def _externals(workspace, result, program, key, group=None):
 	"""Only read, write, malloc, free and exit from the libc: the undefined symbols of the program."""
