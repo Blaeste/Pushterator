@@ -170,28 +170,34 @@ def _mac_variables(objects):
 			variables.append(_variable(name[1:]))
 	return variables
 
-def _optimized(workspace, rule):
-	"""Whether `make rule` compiles with -O, in the project or in its libft; no when the build cannot be read.
+def _optimized(workspace, program):
+	"""Whether make compiles with -O, in the project or in its libft; no when the build cannot be read.
 
 	make -n shows the commands, but not those of a libft built by make instead of $(MAKE). Then make builds for real in
-	a scratch copy, and --trace shows each command, silent or not: nothing runs that `make rule` does not run. And it
-	does not even build when a command goes to a folder out of the copy.
+	a scratch copy, and --trace shows each command, silent or not. It builds there as it did in the copy, make then make
+	bonus for the checker: nothing runs there that the build itself does not run. And it does not even build when a
+	command goes to a folder out of the copy.
 	"""
-	_, output = workspace.dry_run(rule)
+	_, output = workspace.dry_run("all")
 	if _compiles_with_o(output):
 		return True
 	try:
 		with workspace.scratch(clean=True) as scratch:
-			if not all(_is_inside(scratch.path, folder) for folder in FOLDER.findall(output)):
-				return False
-			status, output = scratch.make("--trace", rule)
-			if status != 0:
-				# The make of a Mac (3.81) has no --trace: the commands that are not silent, then.
-				output += scratch.make(rule)[1]
+			for rule in ((), ("bonus",)) if program == "checker" else ((),):
+				# Not with -B, that would run the + lines of the files that are up to date.
+				output += scratch.make("-n", *rule)[1]
+				if not all(_is_inside(scratch.path, folder) for folder in FOLDER.findall(output)):
+					return False
+				status, built = scratch.make("--trace", *rule)
+				if status != 0:
+					# The make of a Mac (3.81) has no --trace: the commands that are not silent, then.
+					built += scratch.make(*rule)[1]
+				if _compiles_with_o(output) or _compiles_with_o(built):
+					return True
 	except (OSError, RuntimeError):
 		# No room left, or a link that goes round (RuntimeError before Python 3.13).
-		return False
-	return _compiles_with_o(output)
+		pass
+	return False
 
 def _compiles_with_o(output):
 	"""Whether a compile command that make printed has -O; a command may go on after a backslash."""
@@ -213,7 +219,7 @@ def _externals(workspace, result, program, key, group=None):
 	used = names - RUNTIME - ALLOWED
 	added = BUILTINS | MAC_BUILTINS if sys.platform == "darwin" else BUILTINS
 	# gcc -O2 turns a malloc and its loop of zeros (an ft_calloc) into calloc; without -O, the call is the student's.
-	if "calloc" in used and _optimized(workspace, "bonus" if program == "checker" else "all"):
+	if "calloc" in used and _optimized(workspace, program):
 		added = added | {"calloc"}
 	forbidden, builtins = sorted(used - added), sorted(used & added)
 	if forbidden:

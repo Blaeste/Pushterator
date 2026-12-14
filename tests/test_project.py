@@ -334,6 +334,37 @@ class TestCallocInAProgram(ProjectTestCase):
 					self.assertFalse(log.exists(), "make ran there")
 					self.assertEqual(verdict, self.FORBIDDEN)
 
+	def test_nothing_runs_that_the_build_does_not_run(self):
+		"""What a recipe writes in HOME when make is run in another way than for the build."""
+		all_last = GOOD_MAKEFILE.replace("all: $(NAME)\n\n", "").replace("re: fclean all", "re: fclean $(NAME)") \
+			+ "\nall: $(NAME)\n\tmkdir -p $(HOME) && cp $(NAME) $(HOME)\n"
+		calls_calloc = "#include <stdlib.h>\nint\tmain(void)\n{\n\treturn (calloc(2, 2) == NULL);\n}\n"
+		for name, makefile in (("all_is_not_the_first_rule", all_last),
+			("bonus_makes_all_without_push_swap",
+				all_last.replace("bonus: checker\n", "bonus: checker\n\t@test -f $(NAME) || make all\n")),
+			("bonus_has_a_file_that_is_up_to_date",
+				GOOD_MAKEFILE.replace("bonus: checker\n", "bonus: checker bonus.h\n\nbonus.h: main.c\n\t+mkdir $(HOME)\n"))):
+			home = self.folder / f"home_{name}"
+			with self.subTest(name), mock.patch.dict(os.environ, {"HOME": str(home)}):
+				project = make_project(self.folder, makefile, name=name)
+				for file in ("main.c", "bonus.c"):
+					(project / file).write_text(calls_calloc)
+				(project / "bonus.h").touch()
+				verdict, checks = self.verdict(project)
+				self.assertFalse(home.exists(), "written in HOME")
+				self.assertEqual(verdict, self.FORBIDDEN)
+				self.assertEqual((checks["bonus.externals"].status, checks["bonus.externals"].detail), self.FORBIDDEN)
+
+	def test_the_checker(self):
+		"""make builds the libft, then make bonus only the checker."""
+		for flag, status in (("-O2", "WARN"), ("-O0", "KO")):
+			with self.subTest(flag):
+				project = self.project(f"project{flag}", libft=LIBFT_MAKEFILE.replace("FLAGS", flag))
+				makefile = project / "Makefile"
+				makefile.write_text(makefile.read_text().replace("bonus.o -o checker", "bonus.o libft/libft.a -o checker"))
+				(project / "bonus.c").write_text(CALLS_FT_CALLOC)
+				self.assertEqual(self.verdict(project)[1]["bonus.externals"].status, status)
+
 	def test_an_old_make_without_trace(self):
 		"""The make of a Mac (3.81) refuses --trace: the commands that are not silent are still read."""
 		fake = self.folder / "bin"
@@ -435,10 +466,11 @@ class TestTheSymbolsOfTheSystem(unittest.TestCase):
 		self.workspace = Workspace(project)
 		self.addCleanup(self.workspace.cleanup)
 		(self.workspace.path / "main.o").touch()
-		# What make -n prints for each rule; then make --trace, that builds for real, prints self.trace.
+		# What make -n prints for each rule, all being the first one; then make --trace, that builds for real, prints
+		# self.trace.
 		self.make, self.trace = {}, ""
-		patcher = mock.patch.object(Workspace, "make",
-			side_effect=lambda *args: (0, self.make[args[-1]] if "-n" in args else self.trace))
+		patcher = mock.patch.object(Workspace, "make", side_effect=lambda *args: (0, self.trace if "-n" not in args
+			else self.make["bonus" if "bonus" in args else "all"]))
 		self.calls = patcher.start()
 		self.addCleanup(patcher.stop)
 
@@ -678,8 +710,8 @@ c.o:
 				self.calls.reset_mock()
 				self.make = {"all": command + "\ncc main.o libft/libft.a -o push_swap\n"}
 				self.assertEqual(self.externals_of(["calloc"], "linux").status, status)
-				self.assertEqual(["--trace" in call.args for call in self.calls.call_args_list],
-					[False, True] if status == "WARN" else [False])
+				self.assertEqual([call.args for call in self.calls.call_args_list],
+					[("-n", "-B", "all"), ("-n",), ("--trace",)][:3 if status == "WARN" else 2])
 
 	def test_links_that_go_round_are_a_ko_not_a_crash(self):
 		(self.workspace.path / "a").symlink_to("b")
@@ -707,7 +739,7 @@ c.o:
 				else:
 					with self.assertRaises(error):
 						self.externals_of(["calloc"], "linux")
-				self.assertEqual(seen, [["push_swap", "push_swap.scratch"]] * 2)
+				self.assertEqual(seen, [["push_swap", "push_swap.scratch"]] * 3)
 				self.assertEqual(folders(), ["push_swap"])
 		with mock.patch("shutil.copytree", side_effect=OSError("disk full")):
 			self.assertEqual(self.externals_of(["calloc"], "linux").status, "KO")
@@ -716,6 +748,8 @@ c.o:
 	def test_the_o_of_make_bonus_for_the_checker(self):
 		self.make = {"all": "cc -c main.c -o main.o\n", "bonus": "cc -O2 -c checker.c -o checker.o\n"}
 		self.assertEqual(self.externals_of(["calloc"], "linux", program="checker").status, "WARN")
+		self.assertEqual([call.args for call in self.calls.call_args_list],
+			[("-n", "-B", "all"), ("-n",), ("--trace",), ("-n", "bonus"), ("--trace", "bonus")])
 		self.assertEqual(self.externals_of(["calloc"], "linux").status, "KO")
 
 	def test_the_read_gcc_checks_is_allowed(self):
