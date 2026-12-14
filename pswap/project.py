@@ -41,26 +41,27 @@ def check_project(workspace, norminette="norminette", on_check=None):
 	result.add("make.rules", make, t("Rules $(NAME), all, clean, fclean, re"), KO if missing else OK,
 		t("missing: {rules}", rules=", ".join(missing)) if missing else "")
 	status, output = workspace.make()
-	built = workspace.program("push_swap")
-	if status != 0 or built is None:
+	program = workspace.program("push_swap")
+	if status != 0 or program is None:
 		detail = tail(output) if status != 0 else t("make ends without a push_swap program at the root")
 		result.add("make.build", make, t("make builds push_swap"), KO, detail)
 	else:
 		result.add("make.build", make, t("make builds push_swap"), OK)
 	compile_lines(workspace, result, make)
-	if built is not None:
+	if program is not None:
 		# Before clean: the .o files are read for the globals.
 		_globals(workspace, result)
-		_externals(workspace, result, "push_swap", "code.externals")
+		_externals(workspace, result, "push_swap", "code.externals", output)
 		relink(workspace, result, make, "push_swap")
 		clean(workspace, result, make, "push_swap")
 	result.push_swap = workspace.program("push_swap")
-	_bonus(workspace, result, code)
+	_bonus(workspace, result, code, output)
 	_readme(workspace, result)
 	norm(workspace, result, norminette)
 	return result
 
-def _bonus(workspace, result, code):
+def _bonus(workspace, result, code, built):
+	"""make bonus builds checker, with what make already built: `built` is what it printed."""
 	group = t("Bonus")
 	label = t("make bonus builds checker")
 	if not has_rule(code, "bonus"):
@@ -73,7 +74,7 @@ def _bonus(workspace, result, code):
 			tail(output) if status != 0 else t("make bonus ends without a checker program at the root"))
 	else:
 		result.add("bonus.checker", group, label, OK)
-		_externals(workspace, result, "checker", "bonus.externals", group)
+		_externals(workspace, result, "checker", "bonus.externals", built + output, group)
 	if workspace.program("push_swap") is None:
 		workspace.make()
 		result.push_swap = workspace.program("push_swap")
@@ -89,8 +90,6 @@ MAC_BUILTINS = {"__bzero", "memset_pattern16"}
 # A compile command with -O, -O1 to -O3, -Os, -Og, -Oz or -Ofast (not -O0), even inside an if or after a mkdir.
 OPTIMIZED = re.compile(r"(?:^|[\s@/;&|(])(?:cc|gcc|clang)(?:-\d+(?:\.\d+)*)?[ \t](?:[^\n#;&|]*[ \t])?['\"]?"
 	r"-O(?:[1-9sgz]|fast)?(?=['\"\s;)]|$)", re.MULTILINE)
-# The folder a command goes to: cd X, make -C X, tar -C X, make --directory=X.
-FOLDER = re.compile(r"(?:\bcd\s+|\s-\w*C\s*|\s--directory[=\s]\s*)['\"]?([^\s;&|()'\"]+)")
 
 def _globals(workspace, result):
 	"""No global variable: the data symbols of the .o files (a static inside a function is only a warning)."""
@@ -170,49 +169,22 @@ def _mac_variables(objects):
 			variables.append(_variable(name[1:]))
 	return variables
 
-def _optimized(workspace, program):
-	"""Whether make compiles with -O, in the project or in its libft; no when the build cannot be read.
+def _optimized(workspace, built):
+	"""Whether make compiles with -O, in the project or in its libft: what it printed when it built (`built`) says it, or
+	what make -n shows, that compile_lines() already asked for. Nothing is built again to know.
 
-	make -n shows the commands, but not those of a libft built by make instead of $(MAKE). Then make builds for real in
-	a scratch copy, and --trace shows each command, silent or not. It builds there as it did in the copy, make then make
-	bonus for the checker: nothing runs there that the build itself does not run. And it does not even build when a
-	command goes to a folder out of the copy.
+	make -n shows the silent commands too, but not those of a libft built by make instead of $(MAKE). When they are
+	silent (@cc, .SILENT, make -s), its -O is not seen: calloc stays a KO there.
 	"""
-	_, output = workspace.dry_run("all")
-	if _compiles_with_o(output):
-		return True
-	try:
-		if not _stays_in(workspace.path, output):
-			return False
-		with workspace.scratch(clean=True) as scratch:
-			for rule in ((), ("bonus",)) if program == "checker" else ((),):
-				# Not with -B, that would run the + lines of the files that are up to date.
-				_, output = scratch.make("-n", *rule)
-				if not _stays_in(scratch.path, output):
-					return False
-				status, built = scratch.make("--trace", *rule)
-				if status != 0:
-					# The make of a Mac (3.81) has no --trace: the commands that are not silent, then.
-					built += scratch.make(*rule)[1]
-				if _compiles_with_o(output) or _compiles_with_o(built):
-					return True
-	except (OSError, RuntimeError):
-		# No room left, or a link that goes round (RuntimeError before Python 3.13).
-		pass
-	return False
+	_, shown = workspace.dry_run("all")
+	# A command may go on after a backslash.
+	return any(OPTIMIZED.search(output.replace("\\\n", " ")) for output in (shown, built))
 
-def _compiles_with_o(output):
-	"""Whether a compile command that make printed has -O; a command may go on after a backslash."""
-	return OPTIMIZED.search(output.replace("\\\n", " ")) is not None
+def _externals(workspace, result, program, key, built, group=None):
+	"""Only read, write, malloc, free and exit from the libc: the undefined symbols of the program.
 
-def _stays_in(path, output):
-	"""Whether the commands that make printed go only to folders of the copy at `path`; no for ~ or $HOME, that only the
-	shell knows."""
-	return all(not set("~$`") & set(folder) and (path / folder).resolve().is_relative_to(path.resolve())
-		for folder in FOLDER.findall(output))
-
-def _externals(workspace, result, program, key, group=None):
-	"""Only read, write, malloc, free and exit from the libc: the undefined symbols of the program."""
+	`built` is what make printed when it built the program.
+	"""
 	group = group or t("Code")
 	label = t("Functions allowed by the subject ({program})", program=program)
 	lines = nm("-D", "-u", str(workspace.path / program)) or nm("-u", str(workspace.path / program))
@@ -223,7 +195,7 @@ def _externals(workspace, result, program, key, group=None):
 	used = names - RUNTIME - ALLOWED
 	added = BUILTINS | MAC_BUILTINS if sys.platform == "darwin" else BUILTINS
 	# gcc -O2 turns a malloc and its loop of zeros (an ft_calloc) into calloc; without -O, the call is the student's.
-	if "calloc" in used and _optimized(workspace, program):
+	if "calloc" in used and _optimized(workspace, built):
 		added = added | {"calloc"}
 	forbidden, builtins = sorted(used - added), sorted(used & added)
 	if forbidden:
