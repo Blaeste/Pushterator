@@ -106,17 +106,17 @@ def run_suite(program, checker=None, valgrind=None, seed=42, runs=10, timeout=10
 		target = programs[case.program]
 		if case.expects == LEAK:
 			run = run_program(target, case.args, stdin=case.stdin, timeout=timeout * VALGRIND_SLOWER,
-				prefix=(valgrind, *VALGRIND_OPTIONS))
+				prefix=(valgrind, *VALGRIND_OPTIONS), text=True)
 			return judge_leak(case, run, timeout * VALGRIND_SLOWER)
 		if case.expects == PIPE:
-			first = run_program(program, case.args, timeout=timeout)
+			first = run_program(program, case.args, timeout=timeout, text=True)
 			# Too much output is never read.
 			operations, wrong = ([], None) if first.too_long else parse_operations(first.stdout)
 			if first.failed or first.too_long or first.timed_out or first.signal or wrong is not None:
 				return Result(case.name, "FAIL", t("push_swap gives no list of operations to check"), first.ms)
 			sorted_ = replay(case.numbers, operations).sorted
 			case = replace(case, expects=CHECK_OK if sorted_ else CHECK_KO, stdin=first.stdout)
-		return judge(case, run_program(target, case.args, stdin=case.stdin, timeout=timeout), timeout)
+		return judge(case, run_program(target, case.args, stdin=case.stdin, timeout=timeout, text=True), timeout)
 
 	with ThreadPoolExecutor(max_workers=workers) as pool:
 		for step in steps_to_run(steps, checker, valgrind):

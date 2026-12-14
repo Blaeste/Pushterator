@@ -1,9 +1,13 @@
-"""The full screen of Pushterator, with the look of 42pal (textual, copied into vendor/).
+"""Kit file, the same in Pushterator, Linerator and Printerator: change it in Pushterator, then run tools/sync_kit.py.
+
+The full screen of the tester, with the look of 42pal (textual, copied into vendor/).
 
 The home screen: the logo, and the folder of the project, typed or chosen
 in a live list (the projects found, the folders below what is typed). The
-run screen: the project and the tests as they come, the benchmarks drawn
-run after run, then the whole report. Its look is in tui.tcss.
+run screen: the project and the tests as they come, each suite drawn test
+after test (the benchmarks a bar a run), then the whole report; v opens the
+tool of the tester on it. The texts of the tester and its tool come from
+tester.py. The look is in tui.tcss, and the tool's in tester.TOOL_CSS.
 """
 
 import os
@@ -19,15 +23,13 @@ from textual.suggester import Suggester
 from textual.widgets import Input, OptionList, RichLog, Static
 from textual.widgets.option_list import Option
 
-import random
-
-from pswap.cases import build_cases
-from pswap.cli import display
-from pswap.cli.display import Progress, report_lines, short_path
-from pswap.engine import test_project
-from pswap.find import iter_projects, last_project, looks_like_project, remember_project
-from pswap.i18n import N_, t
-from pswap.names import suite_name
+from .. import NAME, tester
+from ..engine import test_project
+from ..find import iter_projects, last_project, looks_like_project, remember_project
+from ..i18n import N_, t
+from ..names import suite_name
+from . import display
+from .display import Progress, report_lines, short_path
 
 LETTERS = [
 	"██╗  ██╗██████╗ ██████╗  █████╗ ██╗     ",
@@ -50,7 +52,6 @@ MIRRORED = str.maketrans("▌▐", "▐▌")
 LOGO = [f"{left} {letters.ljust(40)} {left[::-1].translate(MIRRORED)}" for left, letters in zip(MOUSTACHE, LETTERS)]
 # The colors the logo goes through, cyan to violet; they move slowly.
 GRADIENT = ["#5eead4", "#67e8f9", "#7dd3fc", "#93c5fd", "#a5b4fc", "#c4b5fd", "#d8b4fe"]
-TAGLINE = N_("push_swap tester")
 # Under this many lines, the screens get the "-compact" class.
 COMPACT_HEIGHT = 30
 
@@ -112,9 +113,9 @@ class HomeScreen(Screen):
 
 	With nothing typed, the list gives the projects found in the home folder,
 	as they are found, the last one tested first. With a path, the folders in
-	it (★ for a push_swap project, .. to go up). ↑↓ move in the list; Enter
-	opens the folder highlighted, or tests it when it is a project; Enter
-	after typing tests the folder typed. Tab completes. Esc quits.
+	it (★ for a project of the tester, .. to go up). ↑↓ move in the list;
+	Enter opens the folder highlighted, or tests it when it is a project;
+	Enter after typing tests the folder typed. Tab completes. Esc quits.
 	"""
 
 	BINDINGS = [
@@ -137,9 +138,9 @@ class HomeScreen(Screen):
 	def compose(self) -> ComposeResult:
 		with Vertical(classes="root"):
 			yield Logo(classes="logo")
-			yield Static(t(TAGLINE), classes="tagline")
+			yield Static(t(tester.TAGLINE), classes="tagline")
 			with Vertical(classes="card"):
-				yield Static(t("Folder of your push_swap"), classes="field-label")
+				yield Static(t(tester.FOLDER_LABEL), classes="field-label")
 				yield Input(id="folder", suggester=FolderSuggester())
 				yield Static("", id="folder-status")
 				yield OptionList(id="folders")
@@ -148,7 +149,7 @@ class HomeScreen(Screen):
 			yield Static(t(display.DISCLAIMER), classes="disclaimer")
 
 	def on_mount(self):
-		self.query_one(".card").border_title = " pushterator "
+		self.query_one(".card").border_title = f" {NAME} "
 		self.query_one("#folder", Input).focus()
 		self.refresh_list()
 		self.search()
@@ -185,9 +186,9 @@ class HomeScreen(Screen):
 			self.entries = [(short_path(path), path, True) for path in self.found]
 			self.entries.append(("~/", Path.home(), False))
 			if self.searching:
-				status = t("Looking for your push_swap… {count} found", count=len(self.found))
+				status = t(tester.LOOKING, count=len(self.found))
 			elif not self.found:
-				status = t("No push_swap found: type its path, or browse from ~/.")
+				status = t(tester.NOT_FOUND)
 		else:
 			path = Path(typed).expanduser()
 			if typed.endswith("/") and path.is_dir():
@@ -199,7 +200,7 @@ class HomeScreen(Screen):
 			self.entries += [(("★ " if looks_like_project(child) else "") + child.name + "/", child,
 				looks_like_project(child)) for child in self.subfolders(parent, start)]
 			if path.is_dir() and looks_like_project(path):
-				status = t("✓ a push_swap project: Enter tests it")
+				status = t(tester.IS_PROJECT)
 		menu = self.query_one("#folders", OptionList)
 		menu.clear_options()
 		menu.add_options([Option(Text(label, style="bold #a5b4fc" if project else ""), id=str(index))
@@ -273,7 +274,7 @@ class HomeScreen(Screen):
 class SuitesPanel(Static):
 	"""Each suite as its tests come: a cell a test, green or red; the benchmarks a bar a run (display.suites_panel).
 
-	Its rows come with the plan of the run: the tests, then the benchmarks.
+	Its rows come with the plan of the run: the suites, then the benchmarks.
 	"""
 
 	def on_mount(self):
@@ -301,12 +302,12 @@ class RunScreen(Screen):
 	"""A run: the project and the tests as they come, the benchmarks drawn, then the report.
 
 	run(folder, on_event) runs the tests and returns the Report, in a thread.
-	r runs again, Esc (or f) goes back to the folder.
+	r runs again, v opens the tool of the tester, Esc (or f) goes back to the folder.
 	"""
 
 	BINDINGS = [
 		("r", "again", "Run again"),
-		("v", "visualize", "Visualizer"),
+		("v", "visualize", tester.TOOL_BINDING),
 		("f", "back", "Another folder"),
 		("escape", "back", "Back"),
 		("ctrl+shift+c", "screen.copy_text", "Copy"),
@@ -331,18 +332,18 @@ class RunScreen(Screen):
 		yield Static(id="header")
 		with Container(id="body"):
 			yield RichLog(id="log", wrap=True, min_width=0, markup=False, highlight=False)
-			yield SuitesPanel(id="bench")
+			yield SuitesPanel(id="suites")
 		yield Static(id="activity")
-		yield Static(hints([("r", N_("run again")), ("v", N_("visualize")), ("esc", N_("another folder")),
+		yield Static(hints([("r", N_("run again")), ("v", tester.TOOL_HINT), ("esc", N_("another folder")),
 			("ctrl+q", N_("quit"))]), id="run-hints")
 
 	def on_mount(self):
-		self.query_one("#header", Static).border_title = " 42pal · pushterator "
+		self.query_one("#header", Static).border_title = f" 42pal · {NAME} "
 		self.query_one("#log").border_title = " log "
 		self.action_again()
 
 	def refresh_header(self):
-		text = Text("push_swap", style="bold #e0e7ff")
+		text = Text(tester.PROJECT, style="bold #e0e7ff")
 		text.append("   " + short_path(self.folder), style="#9ca3af")
 		if self.report is not None and not self.busy:
 			text.append("   ")
@@ -373,7 +374,7 @@ class RunScreen(Screen):
 		"""From the thread of the run: what shows a line (or a bar) at once; the passing tests a few at a time."""
 		now = time.monotonic()
 		shows = kind != "test" or (data["status"] not in ("PASS", "INFO", "WARN")
-			or data["name"].split("/")[0] in display.BENCHMARKS)
+			or data["name"].split("/")[0] in tester.BENCHMARKS)
 		self.pending.append((kind, data))
 		if not shows and now - self.shown_at < self.PROGRESS_EVERY:
 			return
@@ -434,7 +435,7 @@ class RunScreen(Screen):
 		panel = self.query_one(SuitesPanel)
 		panel.reset(report.suites or panel.rows)
 		for result in report.results:
-			panel.add(result.name, result.status, result.ops, paint=False)
+			panel.add(result.name, result.status, getattr(result, "ops", None), paint=False)
 		panel.paint()
 		self.refresh_header()
 
@@ -447,29 +448,31 @@ class RunScreen(Screen):
 		if not self.busy:
 			self.app.visualize(self.report)
 
-class PushteratorApp(App):
-	"""Pushterator in full screen: the folder, then the run.
+class TesterApp(App):
+	"""The tester in full screen: the folder, then the run.
 
 	options are those of engine.test_project. folder: run it at once.
 	projects_root and settings: where projects are looked for and where the
 	last one is kept (the tests give their own). run(folder, on_event)
-	replaces the real run.
+	replaces the real run. tool: the options of the tool of the tester
+	(tester.tool_options), kept in self.tool.
 	"""
 
-	CSS_PATH = "tui.tcss"
+	CSS_PATH = ["tui.tcss", tester.TOOL_CSS]
 	ENABLE_COMMAND_PALETTE = False
-	TITLE = "pushterator"
+	TITLE = NAME
 	BINDINGS = [("ctrl+c", "quit", "Quit"), ("ctrl+q", "quit", "Quit")]
 
-	def __init__(self, options, folder=None, projects_root=None, settings=None, run=None):
+	def __init__(self, options, folder=None, projects_root=None, settings=None, run=None, **tool):
 		super().__init__()
 		self.options = dict(options)
+		self.tool = tool
 		self.folder = folder
 		self.projects_root = projects_root
 		self.settings = settings
 		self.runner = run or self.real_run
 		self.last_report = None
-		# The copies where push_swap was built: kept for the visualizer, removed at the end.
+		# The copies where the project was built: kept for the tool, removed at the end.
 		self.workspaces = []
 
 	def on_mount(self):
@@ -492,21 +495,8 @@ class PushteratorApp(App):
 		self.clean_workspaces()
 
 	def visualize(self, report):
-		"""The visualizer on the worst run of the benchmark of 100, with the push_swap built (or 100 numbers)."""
-		from pswap.cli.visualizer import VisualizerScreen
-		workspace = getattr(report, "workspace", None)
-		program = workspace.program("push_swap") if workspace is not None else None
-		if program is None:
-			self.notify(t("The visualizer needs push_swap built: run the tests first."), severity="warning")
-			return
-		runs = [result for result in report.results if result.suite == "bench_100" and result.ops is not None]
-		if runs:
-			worst = max(runs, key=lambda result: result.ops)
-			cases = build_cases(report.seed, self.options.get("runs", 10))["bench"]
-			numbers = [int(arg) for arg in next(case.args for case in cases if case.name == worst.name)]
-		else:
-			numbers = random.Random(report.seed).sample(range(-10000, 10000), 100)
-		self.push_screen(VisualizerScreen(program, numbers))
+		"""The tool of the tester on the report (tester.open_tool)."""
+		tester.open_tool(self, report)
 
 	def start_run(self, folder):
 		remember_project(folder, self.settings)
@@ -519,9 +509,9 @@ class PushteratorApp(App):
 		self.push_screen(RunScreen(folder, run))
 
 def run_app(args):
-	"""Pushterator full screen on the real terminal; return the exit code (that of the last run)."""
-	from pswap.cli.main import options
-	app = PushteratorApp(options(args), folder=args.folder)
+	"""The tester full screen on the real terminal; return the exit code (that of the last run)."""
+	from .main import options
+	app = TesterApp(options(args), folder=args.folder, **tester.tool_options(args))
 	app.run()
 	report = app.last_report
 	if report is not None:

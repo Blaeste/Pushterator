@@ -173,7 +173,7 @@ class VisualizerScreen(Screen):
 	def load(self):
 		"""push_swap on the numbers (with the strategy chosen): its operations, or why there are none."""
 		args = ([f"--{self.strategy}"] if self.strategy else []) + [str(number) for number in self.numbers]
-		run = run_program(self.program, args, timeout=self.timeout)
+		run = run_program(self.program, args, timeout=self.timeout, text=True)
 		# Too much output is never read.
 		operations, wrong = ([], None) if run.too_long else parse_operations(run.stdout)
 		if run.failed or run.too_long or run.timed_out or run.signal:
@@ -189,7 +189,7 @@ class VisualizerScreen(Screen):
 		# What push_swap says of itself with --bench, when it knows it.
 		reported = ""
 		if error is None:
-			bench = run_program(self.program, ["--bench", *args], timeout=self.timeout)
+			bench = run_program(self.program, ["--bench", *args], timeout=self.timeout, text=True)
 			found_class = re.search(r"O\s*\([^)]*\)", bench.stderr)
 			strategy = re.search(r"strateg\w*\s*[:=]?\s*([^\n]*)", bench.stderr, re.IGNORECASE)
 			name = strategy.group(1) if strategy else ""
@@ -417,7 +417,7 @@ def prepare(folder):
 class VisualizerApp(App):
 	"""The visualizer alone, full screen: ./pushterator <folder> --visualize. Esc leaves."""
 
-	CSS_PATH = "tui.tcss"
+	CSS_PATH = ["tui.tcss", "visualizer.tcss"]
 	ENABLE_COMMAND_PALETTE = False
 	TITLE = "pushterator"
 	BINDINGS = [("ctrl+c", "quit", "Quit"), ("ctrl+q", "quit", "Quit")]

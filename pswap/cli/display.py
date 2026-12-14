@@ -1,7 +1,10 @@
-"""How Pushterator looks: the report and the progress, as rich Texts, for the terminal and the full screen.
+"""Kit file, the same in Pushterator, Linerator and Printerator: change it in Pushterator, then run tools/sync_kit.py.
+
+How the tester looks: the report and the progress, as rich Texts, for the terminal and the full screen.
 
 The style is the one of 42pal: green for what passes, red for what fails,
-violet for what matters.
+violet for what matters. What the tests are doing (tester.PHASES) and the
+suites of benchmarks (tester.BENCHMARKS, drawn as bars) come from tester.py.
 """
 
 from pathlib import Path
@@ -9,26 +12,12 @@ from pathlib import Path
 from rich.panel import Panel
 from rich.text import Text
 
-from pswap.i18n import N_, t
-from pswap.names import suite_name
+from .. import NAME, tester
+from ..i18n import N_, t
+from ..names import suite_name
 
 # The style of each status; any other one (FAIL, CRASH, LEAK...) is a failure.
 STYLES = {"OK": "green", "PASS": "green", "KO": "red", "WARN": "yellow", "SKIP": "dim", "INFO": "cyan"}
-
-# What the tests are doing, in the counter.
-PHASES = {
-	"errors": N_("errors"),
-	"sorted": N_("already sorted"),
-	"small": N_("small lists"),
-	"random": N_("random sizes"),
-	"strategies": N_("strategies"),
-	"complexity": N_("complexity"),
-	"bench": N_("benchmarks"),
-	"bench_mode": "--bench",
-	"checker": N_("checker (bonus)"),
-	"leaks": N_("leaks (valgrind)"),
-	"info": N_("undefined cases"),
-}
 
 ACCENT = "bold #a5b4fc"
 
@@ -63,14 +52,11 @@ def details(text, indent=12, lines=4):
 # The color of each level of the benchmarks, and of not validated (None), in the visualizer.
 LEVEL_STYLES = {"excellent": "bold green", "good": "bold #a3e635", "pass": "bold yellow", None: "bold red"}
 
-# The suites of the benchmarks (bench_mode is the report of --bench, another suite).
-BENCHMARKS = ("bench_100", "bench_500")
-
 def suites(results):
 	"""[(suite, [results])] in the order of the results, the benchmarks and the undefined cases apart."""
 	grouped = []
 	for result in results:
-		if result.suite in BENCHMARKS or result.suite == "info":
+		if result.suite in tester.BENCHMARKS or result.suite == "info":
 			continue
 		if not grouped or grouped[-1][0] != result.suite:
 			grouped.append((result.suite, []))
@@ -239,8 +225,8 @@ def suite_lines(suite, results):
 		lines.append(Text("    " + t("… and {count} more", count=len(shown) - 10), style="dim"))
 	return lines
 
-def report_lines(report, name="pushterator"):
-	"""The whole report: the project, the tests by suite, the benchmarks, the undefined cases, the verdict."""
+def report_lines(report, name=NAME):
+	"""The whole report: the project, the tests by suite, the benchmarks, the undefined cases, the notes, the verdict."""
 	head = Text(name, style=ACCENT)
 	if report.project is not None:
 		head.append(f" · {short_path(report.project)}", style="dim")
@@ -272,6 +258,7 @@ def report_lines(report, name="pushterator"):
 			line = leader(result.name.split("/", 1)[-1])
 			line.append(" " + result.detail, style="cyan")
 			lines.append(line)
+	lines += [Text("! " + note, style="yellow") for note in tester.notes(report)]
 	lines.append(Text())
 	lines.append(verdict(report))
 	lines.append(Text("\n" + t(DISCLAIMER), style="dim italic"))
@@ -286,8 +273,10 @@ def verdict(report):
 	if report.results:
 		scores.append(t("tests {passed}/{total}", passed=report.test_score[0], total=report.test_score[1]))
 	for row in report.suites:
+		if not row.get("levels"):
+			continue
 		counts = [result.ops for result in report.results if result.suite == row["key"] and result.ops is not None]
-		if row.get("levels") and counts:
+		if counts:
 			level = row_level(row, max(counts))
 			scores.append(f"{row['short']}: {level['name'] if level else t('not validated')}")
 	if scores:
@@ -316,14 +305,14 @@ class Progress:
 			self.total = data["tests"]
 		elif kind == "test":
 			self.done += 1
-			self.bad += data["status"] not in ("PASS", "INFO")
+			self.bad += data["status"] not in ("PASS", "INFO", "WARN")
 
-	def text(self, name="pushterator"):
+	def text(self, name=NAME):
 		if self.step == "subject":
 			return t("{name} · the subject: {count} checks", name=name, count=self.checks)
 		if self.step == "tests":
 			filled = round(24 * self.done / self.total) if self.total else 0
 			bar = "━" * filled + "─" * (24 - filled)
 			return t("{name} · {phase} · tests {done}/{total} {bar} {bad} KO", name=name,
-				phase=t(PHASES.get(self.phase, self.phase)), done=self.done, total=self.total, bar=bar, bad=self.bad)
+				phase=t(tester.PHASES.get(self.phase, self.phase)), done=self.done, total=self.total, bar=bar, bad=self.bad)
 		return t("{name} is starting…", name=name)

@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 import pswap.cli  # noqa: F401  (puts vendor/ in Python's path)
-from pswap.cli.tui import PushteratorApp
+from pswap.cli.tui import TesterApp
 from pswap.cli.visualizer import VisualizerScreen, draw_column
 from tests.fakes import make_push_swap
 
@@ -50,7 +50,7 @@ class TestTheScreen(unittest.TestCase):
 		self.program = make_push_swap(folder.name)
 
 	def app(self):
-		app = PushteratorApp({}, projects_root=Path(self.program).parent, settings=Path(self.program).parent / "s.json")
+		app = TesterApp({}, projects_root=Path(self.program).parent, settings=Path(self.program).parent / "s.json")
 		app.animation_level = "none"
 		return app
 
