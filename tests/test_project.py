@@ -749,8 +749,13 @@ c.o:
 						self.externals_of(["calloc"], "linux")
 				self.assertEqual(seen, [["push_swap", "scratch"]] * 3)
 				self.assertEqual(folders(), ["push_swap"])
+		self.calls.side_effect = None
+		self.calls.return_value = 0, "make -C libft\n"
+		self.calls.reset_mock()
 		with mock.patch("shutil.copytree", side_effect=OSError("disk full")):
 			self.assertEqual(self.externals_of(["calloc"], "linux").status, "KO")
+		# make -n may run in the copy itself, a build never.
+		self.assertEqual([call.args for call in self.calls.call_args_list], [("-n", "-B", "all")])
 		self.assertEqual(folders(), ["push_swap"])
 
 	def test_the_o_of_make_bonus_for_the_checker(self):
