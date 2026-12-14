@@ -84,6 +84,11 @@ RUNTIME = {"__libc_start_main", "__cxa_finalize", "__gmon_start__", "_ITM_deregi
 	"_ITM_registerTMCloneTable", "__stack_chk_fail", "__stack_chk_guard", "_Jv_RegisterClasses", "dyld_stub_binder"}
 # As BUILTINS: what clang turns a loop or an array set to 0 into, on a Mac only.
 MAC_BUILTINS = {"__bzero", "memset_pattern16"}
+# A compile command with -O, -O1 to -O3, -Os, -Og, -Oz or -Ofast (not -O0), even inside an if or after a mkdir.
+OPTIMIZED = re.compile(r"(?:^|[\s@/;&|(])(?:cc|gcc|clang)(?:-\d+(?:\.\d+)*)?\s(?:.*\s)?-O(?:[1-9sgz]|fast)?(?=[\s;]|$)",
+	re.MULTILINE)
+# The folder of another Makefile, in a command: make -C libft, make --directory=libft, cd libft && make.
+MAKE_FOLDER = re.compile(r"(?:\s-\w*C\s*|\s--directory[=\s]\s*|\bcd\s+)['\"]?([^\s;&|()'\"]+)")
 
 def _globals(workspace, result):
 	"""No global variable: the data symbols of the .o files (a static inside a function is only a warning)."""
@@ -163,6 +168,16 @@ def _mac_variables(objects):
 			variables.append(_variable(name[1:]))
 	return variables
 
+def _optimized(workspace, rule):
+	"""Whether `make rule` compiles with -O, in its commands or in those of the Makefile of another folder (make -n
+	does not show them when it is run by make, not by $(MAKE))."""
+	_, output = workspace.make("-n", "-B", rule)
+	if OPTIMIZED.search(output):
+		return True
+	folders = {folder for folder in MAKE_FOLDER.findall(output)
+		if any((workspace.path / folder / name).is_file() for name in ("Makefile", "makefile", "GNUmakefile"))}
+	return any(OPTIMIZED.search(workspace.make("-n", "-B", "-C", folder)[1]) for folder in sorted(folders))
+
 def _externals(workspace, result, program, key, group=None):
 	"""Only read, write, malloc, free and exit from the libc: the undefined symbols of the program."""
 	group = group or t("Code")
@@ -174,6 +189,9 @@ def _externals(workspace, result, program, key, group=None):
 	names = {symbol(line.split()[-1]) for line in lines if line.split()}
 	used = names - RUNTIME - ALLOWED
 	added = BUILTINS | MAC_BUILTINS if sys.platform == "darwin" else BUILTINS
+	# gcc -O2 turns a malloc and its loop of zeros (an ft_calloc) into calloc; without -O, the call is the student's.
+	if "calloc" in used and _optimized(workspace, "bonus" if program == "checker" else "all"):
+		added = added | {"calloc"}
 	forbidden, builtins = sorted(used - added), sorted(used & added)
 	if forbidden:
 		result.add(key, group, label, KO, t("not allowed: {names}", names=", ".join(forbidden)))

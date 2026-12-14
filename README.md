@@ -55,7 +55,7 @@ tests the copy.
 | Step | Checks |
 |---|---|
 | Project | `make` builds `push_swap`, `NAME = push_swap`, the rules `$(NAME) all clean fclean re`, `cc` with `-Wall -Wextra -Werror`, no relink, what `clean`, `fclean` and `re` do, `make bonus` builds `checker`, the norminette |
-| Code | no global variable (read in the `.o` with `nm`), no function of the libc but `read`, `write`, `malloc`, `free` and `exit` |
+| Code | no global variable (read in the `.o` with `nm`), no function of the libc but `read`, `write`, `malloc`, `free` and `exit` (a warning only for what the compiler may put there: `memset` and the like, and `calloc` when make compiles with `-O`) |
 | README | its first line in italics with the logins of the 2 learners, the sections Description, Instructions and Resources (with the use of AI), the algorithms with their complexity, the thresholds of the adaptive strategy |
 | Errors | `Error` and a newline on the standard error, nothing on the output: not a number, a duplicate, beyond an `int`, also after a selector; nothing at all with no argument |
 | Already sorted | no operation for one number, a sorted list, `INT_MIN 0 INT_MAX` |

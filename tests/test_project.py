@@ -226,6 +226,60 @@ class TestTheCode(ProjectTestCase):
 		self.assertEqual(checks["code.externals"].status, "KO")
 		self.assertIn("printf", checks["code.externals"].detail)
 
+CALLOC = """#include <stdlib.h>
+
+void\t*ft_calloc(size_t count, size_t size)
+{
+\treturn (calloc(count, size));
+}
+"""
+CALLS_FT_CALLOC = """#include <stdlib.h>
+
+void\t*ft_calloc(size_t count, size_t size);
+
+int\tmain(int argc, char **argv)
+{
+\tchar\t*p;
+
+\tp = ft_calloc(argc, 2);
+\treturn (p && p[argc] + argv[0][0] == 0);
+}
+"""
+
+class TestCallocInAProgram(ProjectTestCase):
+	"""A direct call to calloc, that every compiler keeps, in a project or its libft built with or without -O."""
+
+	def externals(self, name, root="", libft=None, make="make"):
+		"""The check for ft_calloc.c in the project (compiled with `root`), or in a libft (with `libft`)."""
+		files = "main.c ft_calloc.c" if libft is None else "main.c"
+		makefile = GOOD_MAKEFILE.replace("SRCS = main.c", f"SRCS = {files}").replace("-Werror", f"-Werror {root}")
+		if libft is not None:
+			makefile = makefile.replace("$(NAME): $(OBJS)", "libft/libft.a:\n\t" + make
+				+ " -C libft\n\n$(NAME): $(OBJS) libft/libft.a").replace("$(OBJS) -o $(NAME)", "$(OBJS) libft/libft.a -o $(NAME)")
+		project = make_project(self.folder, makefile, name=name)
+		(project / "main.c").write_text(CALLS_FT_CALLOC)
+		folder = project
+		if libft is not None:
+			folder = project / "libft"
+			folder.mkdir()
+			(folder / "Makefile").write_text(f"libft.a: ft_calloc.o\n\tar rcs libft.a ft_calloc.o\n\n"
+				f"ft_calloc.o: ft_calloc.c\n\tcc -Wall -Wextra -Werror {libft} -c ft_calloc.c -o ft_calloc.o\n")
+		(folder / "ft_calloc.c").write_text(CALLOC)
+		_, _, checks = self.check(project)
+		self.assertEqual(checks["make.build"].status, "OK", checks["make.build"].detail)
+		return checks["code.externals"].status, checks["code.externals"].detail
+
+	def test_in_the_project(self):
+		self.assertEqual(self.externals("plain"), ("KO", "not allowed: calloc"))
+		self.assertEqual(self.externals("optimized", root="-O2"), ("WARN", "calloc: maybe put there by the compiler"))
+
+	def test_in_the_libft(self):
+		for make in ("make", "$(MAKE)"):
+			with self.subTest(make):
+				self.assertEqual(self.externals(f"plain {make}", libft="-O0", make=make), ("KO", "not allowed: calloc"))
+				self.assertEqual(self.externals(f"optimized {make}", libft="-O2", make=make),
+					("WARN", "calloc: maybe put there by the compiler"))
+
 # What nm and nm -m say of Mach-O .o files: clang -target arm64-apple-macos12 (or x86_64) -c, read with llvm-nm.
 # A static const int g_table[3], a string, and the canary of a char buf[16].
 MAC_CORRECT = ("""\
@@ -311,6 +365,9 @@ class TestTheSymbolsOfTheSystem(unittest.TestCase):
 		self.addCleanup(folder.cleanup)
 		self.workspace = mock.Mock(path=Path(folder.name))
 		(self.workspace.path / "main.o").touch()
+		# What make prints: its arguments, joined, to its output.
+		self.make = {}
+		self.workspace.make.side_effect = lambda *args: (0, self.make[" ".join(args)])
 
 	def check(self, function, nm, platform, *args):
 		"""The check `function` adds when `nm` answers for the real one."""
@@ -327,11 +384,11 @@ class TestTheSymbolsOfTheSystem(unittest.TestCase):
 			return None if text is None else text.splitlines()
 		return self.check(project_module._globals, nm, platform)
 
-	def externals_of(self, names, platform="darwin"):
+	def externals_of(self, names, platform="darwin", program="push_swap"):
 		"""The check of the functions, for a program whose undefined symbols are `names`."""
 		def nm(*args):
 			return None if args[0] == "-D" else names
-		return self.check(project_module._externals, nm, platform, "push_swap", "code.externals")
+		return self.check(project_module._externals, nm, platform, program, "code.externals")
 
 	def test_strings_and_a_const_table_are_no_global_on_a_mac(self):
 		for system, (plain, sections) in (("arm64", MAC_CORRECT), ("x86_64", MAC_CORRECT_INTEL)):
@@ -492,6 +549,53 @@ c.o:
 	def test_what_clang_never_puts_is_not_allowed_on_a_mac(self):
 		check = self.externals_of(["_memset_pattern4", "_memset_pattern8"])
 		self.assertEqual((check.status, check.detail), ("KO", "not allowed: memset_pattern4, memset_pattern8"))
+
+	def test_calloc_is_a_warning_when_make_compiles_with_o(self):
+		# gcc -O2 puts calloc in place of a malloc and its loop of zeros.
+		compiles = "cc -Wall -Wextra -Werror {} -c ft_calloc.c -o ft_calloc.o\ncc -Wall ft_calloc.o -o push_swap\n"
+		for flag in ("-O", "-O1", "-O2", "-O3", "-Os", "-Ofast"):
+			for platform, name in (("linux", "calloc@GLIBC_2.2.5"), ("darwin", "_calloc")):
+				with self.subTest(flag, platform=platform):
+					self.make = {"-n -B all": compiles.format(flag)}
+					check = self.externals_of([name], platform)
+					self.assertEqual((check.status, check.detail), ("WARN", "calloc: maybe put there by the compiler"))
+
+	def test_calloc_is_not_allowed_without_o(self):
+		for flag in ("", "-O0", "-g", "-DLEVEL=-O2", "-Wl,-O1"):
+			with self.subTest(flag):
+				self.make = {"-n -B all": f"echo -O2\ncc -Wall {flag} -c main.c -o main.o\nar -O2 libft.a\n"}
+				check = self.externals_of(["calloc"], "linux")
+				self.assertEqual((check.status, check.detail), ("KO", "not allowed: calloc"))
+
+	def test_calloc_does_not_hide_a_forbidden_function(self):
+		self.make = {"-n -B all": "cc -O2 -c main.c -o main.o\n"}
+		check = self.externals_of(["calloc", "printf"], "linux")
+		self.assertEqual((check.status, check.detail), ("KO", "not allowed: printf"))
+
+	def test_the_compile_command_may_be_inside_an_if_or_after_a_mkdir(self):
+		for command in ("if cc -Wall -O2 -c main.c -o main.o 2>/dev/null; then \\", "mkdir -p obj && cc -O2 -c main.c -o obj/main.o",
+			"@/usr/bin/gcc-12 -c main.c -O2"):
+			with self.subTest(command):
+				self.make = {"-n -B all": command + "\n"}
+				self.assertEqual(self.externals_of(["calloc"], "linux").status, "WARN")
+
+	def test_the_o_of_the_makefile_of_the_libft(self):
+		"""make -n does not go into a make run without $(MAKE): its folder is read from the command."""
+		for command, folder in (("make -C libft", "libft"), ("make --no-print-directory -sC libft all", "libft"),
+			("cd 42-libft && make", "42-libft"), ("make --directory=libs/libft", "libs/libft"), ("make -C \"./libft/\"", "./libft/")):
+			with self.subTest(command):
+				(self.workspace.path / folder).mkdir(parents=True, exist_ok=True)
+				(self.workspace.path / folder / "Makefile").touch()
+				self.make = {"-n -B all": f"{command}\ncc -Wall main.o {folder}/libft.a -o push_swap\n",
+					f"-n -B -C {folder}": "cc -Wall -O2 -c ft_calloc.c -o ft_calloc.o\nar rcs libft.a ft_calloc.o\n"}
+				self.assertEqual(self.externals_of(["calloc"], "linux").status, "WARN")
+				self.make[f"-n -B -C {folder}"] = "cc -Wall -c ft_calloc.c -o ft_calloc.o\n"
+				self.assertEqual(self.externals_of(["calloc"], "linux").status, "KO")
+
+	def test_the_o_of_make_bonus_for_the_checker(self):
+		self.make = {"-n -B all": "cc -c main.c -o main.o\n", "-n -B bonus": "cc -O2 -c checker.c -o checker.o\n"}
+		self.assertEqual(self.externals_of(["calloc"], "linux", program="checker").status, "WARN")
+		self.assertEqual(self.externals_of(["calloc"], "linux").status, "KO")
 
 	def test_they_stay_forbidden_on_linux(self):
 		check = self.externals_of(["__bzero", "write"], platform="linux")
