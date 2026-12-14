@@ -3,7 +3,7 @@
 
 The kit is the files listed below: the same in the three testers, apart from
 a few that hold the name of the tester and are renamed for each one (the
-launcher, its test, SECURITY.md). Pushterator is the reference: a kit file
+launcher, some tests, SECURITY.md). Pushterator is the reference: a kit file
 is changed here, then copied into the others with this script, which writes
 the target's KIT.sha256, the manifest tests/test_kit.py checks. Whatever
 differs between the testers is in each one's own tester.py.
@@ -56,6 +56,7 @@ FOLDERS = ("vendor",)
 # Renamed for each tester: the package, the name and the title of Pushterator become those of the target.
 RENAMED = (
 	"{name}",
+	"tests/test_checks.py",
 	"tests/test_launcher.py",
 	"tests/test_locales.py",
 	"SECURITY.md",
