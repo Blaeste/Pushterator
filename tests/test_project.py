@@ -416,6 +416,57 @@ c.o:
 """)
 		self.assertEqual((check.status, check.detail), ("KO", "table"))
 
+	def test_a_const_table_used_by_another_file_is_no_global_on_a_mac(self):
+		check = self.globals_of("0000000000000010 S _g_table\n                 U _g_table\n",
+			"0000000000000010 (__TEXT,__const) external _g_table\n                 (undefined) external _g_table\n")
+		self.assertEqual((check.status, check.detail), ("OK", ""))
+
+	def test_a_global_in_a_section_of_its_own_is_a_global_on_a_mac(self):
+		# __attribute__((section("__FOO,__bar"))) int g_n = 3; and a static one.
+		check = self.globals_of("""\
+0000000000000100 s _g_m
+00000000000000fc S _g_n
+00000000000000fc s ltmp3
+""", """\
+0000000000000100 (__FOO,__bar) non-external _g_m
+00000000000000fc (__FOO,__bar) external _g_n
+00000000000000fc (__FOO,__bar) non-external ltmp3
+""")
+		self.assertEqual((check.status, check.detail), ("KO", "g_m, g_n"))
+
+	def test_a_thread_local_global_is_shown_once_on_a_mac(self):
+		# _Thread_local int g_tls = 3; and a static _Thread_local int n; in use(), or the second one alone.
+		plain, sections = """\
+00000000000000cc s _use.n
+0000000000000104 s _use.n$tlv$init
+""", """\
+00000000000000cc (__DATA,__thread_vars) non-external _use.n
+0000000000000104 (__DATA,__thread_bss) non-external _use.n$tlv$init
+"""
+		check = self.globals_of(plain, sections)
+		self.assertEqual((check.status, check.detail), ("WARN", "static variables in functions: n"))
+		check = self.globals_of(plain + """\
+00000000000000b4 S _g_tls
+00000000000000b0 s _g_tls$tlv$init
+""", sections + """\
+00000000000000b4 (__DATA,__thread_vars) external _g_tls
+00000000000000b0 (__DATA,__thread_data) non-external _g_tls$tlv$init
+""")
+		self.assertEqual((check.status, check.detail), ("KO", "g_tls"))
+
+	def test_a_static_in_a_function_has_its_name_on_linux(self):
+		# static int n; and static int tab[4]; in put(), built by clang, then by gcc.
+		for compiler, lines in (("clang", "0000000000000000 T put\n0000000000000000 b put.n\n0000000000000010 b put.tab\n"),
+			("clang, two n", "0000000000000000 b put.n\n0000000000000004 b put.n.1\n0000000000000010 b put.tab\n"),
+			("gcc", "0000000000000000 b n.1\n0000000000000000 T put\n0000000000000010 b tab.0\n")):
+			with self.subTest(compiler):
+				check = self.globals_of(lines, platform="linux")
+				self.assertEqual((check.status, check.detail), ("WARN", "static variables in functions: n, tab"))
+
+	def test_the_counters_of_gcc_coverage_keep_their_name_on_linux(self):
+		check = self.globals_of("0000000000000020 b __gcov0.put\n0000000000000000 d __gcov_.put\n", platform="linux")
+		self.assertEqual((check.status, check.detail), ("WARN", "static variables in functions: __gcov0, __gcov_"))
+
 	def test_no_nm_at_all_is_a_skip(self):
 		for platform in ("darwin", "linux"):
 			self.assertEqual(self.globals_of(None, platform=platform).status, "SKIP")
@@ -437,6 +488,10 @@ c.o:
 		# With -O2: int tab[500] = {0} (__bzero on x86_64, bzero on arm64), and a loop that writes the same number.
 		check = self.externals_of(["___bzero", "_memset_pattern16", "_write"])
 		self.assertEqual((check.status, check.detail), ("WARN", "__bzero, memset_pattern16: maybe put there by the compiler"))
+
+	def test_what_clang_never_puts_is_not_allowed_on_a_mac(self):
+		check = self.externals_of(["_memset_pattern4", "_memset_pattern8"])
+		self.assertEqual((check.status, check.detail), ("KO", "not allowed: memset_pattern4, memset_pattern8"))
 
 	def test_they_stay_forbidden_on_linux(self):
 		check = self.externals_of(["__bzero", "write"], platform="linux")

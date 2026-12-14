@@ -83,7 +83,7 @@ ALLOWED = {"read", "write", "malloc", "free", "exit"}
 RUNTIME = {"__libc_start_main", "__cxa_finalize", "__gmon_start__", "_ITM_deregisterTMCloneTable",
 	"_ITM_registerTMCloneTable", "__stack_chk_fail", "__stack_chk_guard", "_Jv_RegisterClasses", "dyld_stub_binder"}
 # As BUILTINS: what clang turns a loop or an array set to 0 into, on a Mac only.
-MAC_BUILTINS = {"__bzero", "memset_pattern4", "memset_pattern8", "memset_pattern16"}
+MAC_BUILTINS = {"__bzero", "memset_pattern16"}
 
 def _globals(workspace, result):
 	"""No global variable: the data symbols of the .o files (a static inside a function is only a warning)."""
@@ -118,27 +118,37 @@ def _variables(objects):
 		if kind in "DBCGS":
 			variables.append((name, False))
 		elif kind in "dbgs":
-			# A static inside a function gets a suffix: name.0.
-			variables.append((name.split(".")[0], "." in name))
+			variables.append(_variable(name))
 	return variables
 
-# A line of nm -m: 0000000000000044 (__DATA,__common) external _g_count, or (common) (alignment 2^2) external _g_count.
-MAC_SYMBOL = re.compile(r"\s*[-0-9a-fA-F]*\s*\((?P<segment>[^(),]+)(?:,[^()]*)?\)\s(?:.*\s)?(?P<name>\S+)\s*$")
+def _variable(name):
+	"""(name, is it a static inside a function): gcc says name.0, clang function.name (function.name.1 for a second one)."""
+	first, *others = name.split(".")
+	if not others:
+		return first, False
+	# __gcov0.function is a counter of gcc --coverage.
+	return first if others[0].isdigit() or first.startswith("__") else others[0], True
+
+# A line of nm -m: 0000000000000044 (__DATA,__common) external _g_count.
+MAC_SYMBOL = re.compile(r"\s*[-0-9a-fA-F]*\s*\((?P<section>[^()]+)\)\s(?:.*\s)?(?P<name>\S+)\s*$")
 
 def _mac_variables(objects):
 	"""_variables() for the .o files of a Mac, where the letters s and S do not tell a constant from a variable.
 
-	s is a const table or a string, S an uninitialized global or a const table: nm -m gives their section. __TEXT
-	is read-only; __DATA is not, and holds the const tables of pointers too, which Linux reports as well. When
-	nm -m says nothing of a name, S is taken for a global and s for a constant: a static variable is a d or a b.
+	s is a const table or a string, S an uninitialized global or a const table: nm -m gives their section. Only
+	__TEXT is read-only (LTO,RODATA with -flto); __DATA holds the const tables of pointers too, which Linux reports
+	as well. When nm -m says nothing of a name, S is taken for a global and s for a constant: a static variable is
+	a d or a b.
 	"""
 	lines = nm(*objects)
 	if lines is None:
 		return None
-	in_data = {}
+	constants = {}
 	for match in filter(None, map(MAC_SYMBOL.match, nm("-m", *objects) or [])):
-		if match["segment"] != "undefined":
-			in_data[match["name"]] = in_data.get(match["name"], False) or match["segment"].startswith(("__DATA", "common"))
+		name, section = match["name"], match["section"]
+		if not section.startswith("undefined"):
+			# Two files may have a static of the same name: both must be constants.
+			constants[name] = constants.get(name, True) and section.startswith(("__TEXT,", "LTO,RODATA"))
 	variables = []
 	for line in lines:
 		parts = line.split()
@@ -146,17 +156,12 @@ def _mac_variables(objects):
 		if len(parts) != 3 or not parts[2].startswith("_"):
 			continue
 		kind, name = parts[1], parts[2]
-		if kind in "DBCdb" or kind in "Ss" and in_data.get(name, kind == "S"):
-			variables.append(_mac_variable(name[1:]))
+		# The first value of a thread-local variable, which has its own line.
+		if name.endswith("$tlv$init"):
+			continue
+		if kind in "DBCdb" or kind in "Ss" and not constants.get(name, kind == "s"):
+			variables.append(_variable(name[1:]))
 	return variables
-
-def _mac_variable(name):
-	"""(name, is it a static inside a function): clang says function.name, or function.name.1 for a second one."""
-	first, *others = name.split(".")
-	if not others:
-		return first, False
-	# gcc says name.0, as on Linux.
-	return first if others[0].isdigit() else others[0], True
 
 def _externals(workspace, result, program, key, group=None):
 	"""Only read, write, malloc, free and exit from the libc: the undefined symbols of the program."""
