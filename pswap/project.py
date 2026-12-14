@@ -8,6 +8,7 @@ kit's checks.py.
 """
 
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -80,26 +81,21 @@ def _bonus(workspace, result, code):
 # The functions of the libc the subject allows, and those the program needs to start or the compiler adds.
 ALLOWED = {"read", "write", "malloc", "free", "exit"}
 RUNTIME = {"__libc_start_main", "__cxa_finalize", "__gmon_start__", "_ITM_deregisterTMCloneTable",
-	"_ITM_registerTMCloneTable", "__stack_chk_fail", "_Jv_RegisterClasses", "dyld_stub_binder"}
+	"_ITM_registerTMCloneTable", "__stack_chk_fail", "__stack_chk_guard", "_Jv_RegisterClasses", "dyld_stub_binder"}
+# As BUILTINS: what clang turns a loop or an array set to 0 into, on a Mac only.
+MAC_BUILTINS = {"__bzero", "memset_pattern4", "memset_pattern8", "memset_pattern16"}
+
 def _globals(workspace, result):
 	"""No global variable: the data symbols of the .o files (a static inside a function is only a warning)."""
 	group, label = t("Code"), t("No global variable")
 	objects = [str(path) for path in workspace.path.rglob("*.o")]
-	lines = nm(*objects) if objects else None
-	if lines is None:
+	read = _mac_variables if sys.platform == "darwin" else _variables
+	variables = read(objects) if objects else None
+	if variables is None:
 		result.add("code.globals", group, label, SKIP, t("no object file to read with nm"))
 		return
-	globals_, statics = set(), set()
-	for line in lines:
-		parts = line.split()
-		if len(parts) != 3:
-			continue
-		kind, name = parts[1], parts[2]
-		if kind in "DBCGS":
-			globals_.add(name)
-		elif kind in "dbgs":
-			# A static inside a function gets a suffix: name.0.
-			(statics if "." in name else globals_).add(name.split(".")[0])
+	globals_ = {name for name, in_function in variables if not in_function}
+	statics = {name for name, in_function in variables if in_function}
 	if globals_:
 		result.add("code.globals", group, label, KO, ", ".join(sorted(globals_)))
 	elif statics:
@@ -107,6 +103,60 @@ def _globals(workspace, result):
 			names=", ".join(sorted(statics))))
 	else:
 		result.add("code.globals", group, label, OK)
+
+def _variables(objects):
+	"""[(name, is it a static inside a function)] for the variables of the .o files; None when nm cannot read them."""
+	lines = nm(*objects)
+	if lines is None:
+		return None
+	variables = []
+	for line in lines:
+		parts = line.split()
+		if len(parts) != 3:
+			continue
+		kind, name = parts[1], parts[2]
+		if kind in "DBCGS":
+			variables.append((name, False))
+		elif kind in "dbgs":
+			# A static inside a function gets a suffix: name.0.
+			variables.append((name.split(".")[0], "." in name))
+	return variables
+
+# A line of nm -m: 0000000000000044 (__DATA,__common) external _g_count, or (common) (alignment 2^2) external _g_count.
+MAC_SYMBOL = re.compile(r"\s*[-0-9a-fA-F]*\s*\((?P<segment>[^(),]+)(?:,[^()]*)?\)\s(?:.*\s)?(?P<name>\S+)\s*$")
+
+def _mac_variables(objects):
+	"""_variables() for the .o files of a Mac, where the letters s and S do not tell a constant from a variable.
+
+	s is a const table or a string, S an uninitialized global or a const table: nm -m gives their section. __TEXT
+	is read-only; __DATA is not, and holds the const tables of pointers too, which Linux reports as well. When
+	nm -m says nothing of a name, S is taken for a global and s for a constant: a static variable is a d or a b.
+	"""
+	lines = nm(*objects)
+	if lines is None:
+		return None
+	in_data = {}
+	for match in filter(None, map(MAC_SYMBOL.match, nm("-m", *objects) or [])):
+		if match["segment"] != "undefined":
+			in_data[match["name"]] = in_data.get(match["name"], False) or match["segment"].startswith(("__DATA", "common"))
+	variables = []
+	for line in lines:
+		parts = line.split()
+		# A name of C starts with _ there, a label of the compiler does not: ltmp1, l_.str.
+		if len(parts) != 3 or not parts[2].startswith("_"):
+			continue
+		kind, name = parts[1], parts[2]
+		if kind in "DBCdb" or kind in "Ss" and in_data.get(name, kind == "S"):
+			variables.append(_mac_variable(name[1:]))
+	return variables
+
+def _mac_variable(name):
+	"""(name, is it a static inside a function): clang says function.name, or function.name.1 for a second one."""
+	first, *others = name.split(".")
+	if not others:
+		return first, False
+	# gcc says name.0, as on Linux.
+	return first if others[0].isdigit() else others[0], True
 
 def _externals(workspace, result, program, key, group=None):
 	"""Only read, write, malloc, free and exit from the libc: the undefined symbols of the program."""
@@ -118,7 +168,8 @@ def _externals(workspace, result, program, key, group=None):
 		return
 	names = {symbol(line.split()[-1]) for line in lines if line.split()}
 	used = names - RUNTIME - ALLOWED
-	forbidden, builtins = sorted(used - BUILTINS), sorted(used & BUILTINS)
+	added = BUILTINS | MAC_BUILTINS if sys.platform == "darwin" else BUILTINS
+	forbidden, builtins = sorted(used - added), sorted(used & added)
 	if forbidden:
 		result.add(key, group, label, KO, t("not allowed: {names}", names=", ".join(forbidden)))
 	elif builtins:
