@@ -85,10 +85,10 @@ RUNTIME = {"__libc_start_main", "__cxa_finalize", "__gmon_start__", "_ITM_deregi
 # As BUILTINS: what clang turns a loop or an array set to 0 into, on a Mac only.
 MAC_BUILTINS = {"__bzero", "memset_pattern16"}
 # A compile command with -O, -O1 to -O3, -Os, -Og, -Oz or -Ofast (not -O0), even inside an if or after a mkdir.
-OPTIMIZED = re.compile(r"(?:^|[\s@/;&|(])(?:cc|gcc|clang)(?:-\d+(?:\.\d+)*)?\s(?:.*\s)?-O(?:[1-9sgz]|fast)?(?=[\s;]|$)",
-	re.MULTILINE)
-# The folder of another Makefile, in a command: make -C libft, make --directory=libft, cd libft && make.
-MAKE_FOLDER = re.compile(r"(?:\s-\w*C\s*|\s--directory[=\s]\s*|\bcd\s+)['\"]?([^\s;&|()'\"]+)")
+OPTIMIZED = re.compile(r"(?:^|[\s@/;&|(])(?:cc|gcc|clang)(?:-\d+(?:\.\d+)*)?[ \t](?:[^\n#;&|]*[ \t])?['\"]?"
+	r"-O(?:[1-9sgz]|fast)?(?=['\"\s;)]|$)", re.MULTILINE)
+# The folder a command goes to: cd X, make -C X, tar -C X, make --directory=X.
+FOLDER = re.compile(r"(?:\bcd\s+|\s-\w*C\s*|\s--directory[=\s]\s*)['\"]?([^\s;&|()'\"]+)")
 
 def _globals(workspace, result):
 	"""No global variable: the data symbols of the .o files (a static inside a function is only a warning)."""
@@ -169,14 +169,35 @@ def _mac_variables(objects):
 	return variables
 
 def _optimized(workspace, rule):
-	"""Whether `make rule` compiles with -O, in its commands or in those of the Makefile of another folder (make -n
-	does not show them when it is run by make, not by $(MAKE))."""
-	_, output = workspace.make("-n", "-B", rule)
-	if OPTIMIZED.search(output):
+	"""Whether `make rule` compiles with -O, in the project or in its libft; no when the build cannot be read.
+
+	make -n shows the commands, but not those of a libft built by make instead of $(MAKE). Then make builds for real in
+	a scratch copy, and --trace shows each command, silent or not: nothing runs that `make rule` does not run. And it
+	does not even build when a command goes to a folder out of the copy.
+	"""
+	_, output = workspace.dry_run(rule)
+	if _compiles_with_o(output):
 		return True
-	folders = {folder for folder in MAKE_FOLDER.findall(output)
-		if any((workspace.path / folder / name).is_file() for name in ("Makefile", "makefile", "GNUmakefile"))}
-	return any(OPTIMIZED.search(workspace.make("-n", "-B", "-C", folder)[1]) for folder in sorted(folders))
+	try:
+		with workspace.scratch(clean=True) as scratch:
+			if not all(_is_inside(scratch.path, folder) for folder in FOLDER.findall(output)):
+				return False
+			status, output = scratch.make("--trace", rule)
+			if status != 0:
+				# The make of a Mac (3.81) has no --trace: the commands that are not silent, then.
+				output += scratch.make(rule)[1]
+	except (OSError, RuntimeError):
+		# No room left, or a link that goes round (RuntimeError before Python 3.13).
+		return False
+	return _compiles_with_o(output)
+
+def _compiles_with_o(output):
+	"""Whether a compile command that make printed has -O; a command may go on after a backslash."""
+	return OPTIMIZED.search(output.replace("\\\n", " ")) is not None
+
+def _is_inside(path, folder):
+	"""Whether the `folder` of a command is in the copy at `path`; no when only the shell knows it (~, $HOME)."""
+	return not set("~$`") & set(folder) and (path / folder).resolve().is_relative_to(path.resolve())
 
 def _externals(workspace, result, program, key, group=None):
 	"""Only read, write, malloc, free and exit from the libc: the undefined symbols of the program."""
