@@ -9,7 +9,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from pswap.project import Workspace, check_project
+from pswap import project as project_module
+from pswap.project import ProjectResult, Workspace, check_project
 
 GOOD_MAKEFILE = """NAME = push_swap
 CC = cc
@@ -224,6 +225,226 @@ class TestTheCode(ProjectTestCase):
 		checks = self.checks_with("#include <stdio.h>\nint\tmain(void)\n{\n\tprintf(\"%d\\n\", 42);\n\treturn (0);\n}\n")
 		self.assertEqual(checks["code.externals"].status, "KO")
 		self.assertIn("printf", checks["code.externals"].detail)
+
+# What nm and nm -m say of Mach-O .o files: clang -target arm64-apple-macos12 (or x86_64) -c, read with llvm-nm.
+# A static const int g_table[3], a string, and the canary of a char buf[16].
+MAC_CORRECT = ("""\
+                 U ___stack_chk_fail
+                 U ___stack_chk_guard
+00000000000000cc s _g_table
+0000000000000000 T _put
+                 U _write
+00000000000000d8 s l_.str
+0000000000000000 t ltmp0
+00000000000000cc s ltmp1
+00000000000000d8 s ltmp2
+""", """\
+                 (undefined) external ___stack_chk_fail
+                 (undefined) external ___stack_chk_guard
+00000000000000cc (__TEXT,__const) non-external _g_table
+0000000000000000 (__TEXT,__text) external _put
+                 (undefined) external _write
+00000000000000d8 (__TEXT,__cstring) non-external l_.str
+0000000000000000 (__TEXT,__text) non-external ltmp0
+00000000000000cc (__TEXT,__const) non-external ltmp1
+00000000000000d8 (__TEXT,__cstring) non-external ltmp2
+""")
+MAC_CORRECT_INTEL = ("""\
+                 U ___stack_chk_fail
+                 U ___stack_chk_guard
+00000000000000b4 s _g_table
+0000000000000000 T _put
+                 U _write
+""", """\
+                 (undefined) external ___stack_chk_fail
+                 (undefined) external ___stack_chk_guard
+00000000000000b4 (__TEXT,__const) non-external _g_table
+0000000000000000 (__TEXT,__text) external _put
+                 (undefined) external _write
+""")
+# int g_count; static int g_hidden = 3; and a string.
+MAC_GLOBALS = ("""\
+0000000000000044 S _g_count
+000000000000003c d _g_hidden
+0000000000000000 T _get
+0000000000000040 s l_.str
+0000000000000000 t ltmp0
+0000000000000044 s ltmp1
+000000000000003c d ltmp2
+0000000000000040 s ltmp3
+""", """\
+0000000000000044 (__DATA,__common) external _g_count
+000000000000003c (__DATA,__data) non-external _g_hidden
+0000000000000000 (__TEXT,__text) external _get
+0000000000000040 (__TEXT,__cstring) non-external l_.str
+0000000000000000 (__TEXT,__text) non-external ltmp0
+0000000000000044 (__DATA,__common) non-external ltmp1
+000000000000003c (__DATA,__data) non-external ltmp2
+0000000000000040 (__TEXT,__cstring) non-external ltmp3
+""")
+# In next(): two static int count (one in a block), and a static const int steps[3].
+MAC_STATICS = ("""\
+0000000000000000 T _next
+0000000000000078 b _next.count
+0000000000000074 d _next.count.1
+0000000000000068 s _next.steps
+0000000000000000 t ltmp0
+0000000000000078 b ltmp1
+0000000000000068 s ltmp2
+0000000000000074 d ltmp3
+""", """\
+0000000000000000 (__TEXT,__text) external _next
+0000000000000078 (__DATA,__bss) non-external _next.count
+0000000000000074 (__DATA,__data) non-external _next.count.1
+0000000000000068 (__TEXT,__const) non-external _next.steps
+0000000000000000 (__TEXT,__text) non-external ltmp0
+0000000000000078 (__DATA,__bss) non-external ltmp1
+0000000000000068 (__TEXT,__const) non-external ltmp2
+0000000000000074 (__DATA,__data) non-external ltmp3
+""")
+
+class TestTheSymbolsOfTheSystem(unittest.TestCase):
+	"""The checks of the code on what nm says, recorded on Linux and for a Mac: they need neither a Mac nor clang."""
+
+	def setUp(self):
+		folder = tempfile.TemporaryDirectory()
+		self.addCleanup(folder.cleanup)
+		self.workspace = mock.Mock(path=Path(folder.name))
+		(self.workspace.path / "main.o").touch()
+
+	def check(self, function, nm, platform, *args):
+		"""The check `function` adds when `nm` answers for the real one."""
+		result = ProjectResult()
+		with mock.patch.object(project_module, "nm", nm), mock.patch("sys.platform", platform):
+			function(self.workspace, result, *args)
+		check, = result.checks
+		return check
+
+	def globals_of(self, plain, sections=None, platform="darwin"):
+		"""The check of the globals; without `sections`, nm refuses -m."""
+		def nm(*args):
+			text = sections if args[0] == "-m" else plain
+			return None if text is None else text.splitlines()
+		return self.check(project_module._globals, nm, platform)
+
+	def externals_of(self, names, platform="darwin"):
+		"""The check of the functions, for a program whose undefined symbols are `names`."""
+		def nm(*args):
+			return None if args[0] == "-D" else names
+		return self.check(project_module._externals, nm, platform, "push_swap", "code.externals")
+
+	def test_strings_and_a_const_table_are_no_global_on_a_mac(self):
+		for system, (plain, sections) in (("arm64", MAC_CORRECT), ("x86_64", MAC_CORRECT_INTEL)):
+			with self.subTest(system):
+				check = self.globals_of(plain, sections)
+				self.assertEqual((check.status, check.detail), ("OK", ""))
+
+	def test_the_globals_have_their_c_name_on_a_mac(self):
+		check = self.globals_of(*MAC_GLOBALS)
+		self.assertEqual((check.status, check.detail), ("KO", "g_count, g_hidden"))
+
+	def test_a_common_symbol_is_a_global_on_a_mac(self):
+		# int g_count; with -fcommon.
+		check = self.globals_of("0000000000000004 C _g_count\n",
+			"0000000000000004 (common) (alignment 2^2) external _g_count\n")
+		self.assertEqual((check.status, check.detail), ("KO", "g_count"))
+
+	def test_a_static_in_a_function_is_a_warning_with_its_name_on_a_mac(self):
+		check = self.globals_of(*MAC_STATICS)
+		self.assertEqual((check.status, check.detail), ("WARN", "static variables in functions: count"))
+
+	def test_a_static_in_a_function_built_by_gcc_on_a_mac(self):
+		check = self.globals_of("0000000000000010 b _count.0\n", "0000000000000010 (__DATA,__bss) non-external _count.0\n")
+		self.assertEqual((check.status, check.detail), ("WARN", "static variables in functions: count"))
+
+	def test_a_const_table_of_pointers_is_reported_on_both_systems(self):
+		# static const char *const g_names[2]: the addresses are written when the program starts.
+		check = self.globals_of("0000000000000020 s _g_names\n", "0000000000000020 (__DATA,__const) non-external _g_names\n")
+		self.assertEqual((check.status, check.detail), ("KO", "g_names"))
+		check = self.globals_of("0000000000000000 d g_names\n", platform="linux")
+		self.assertEqual((check.status, check.detail), ("KO", "g_names"))
+
+	def test_an_nm_without_the_sections_still_finds_the_globals_on_a_mac(self):
+		# nm refuses -m, or prints all of it, or all but the undefined symbols, in a way that is not known.
+		for sections in (None, "", "_g_count: section 4\n", "                 (undefined) external _g_count\n_g_table: 2\n"):
+			with self.subTest(sections=sections):
+				self.assertEqual(self.globals_of(MAC_CORRECT[0], sections).status, "OK")
+				check = self.globals_of(MAC_GLOBALS[0], sections)
+				self.assertEqual((check.status, check.detail), ("KO", "g_count, g_hidden"))
+				check = self.globals_of(MAC_STATICS[0], sections)
+				self.assertEqual((check.status, check.detail), ("WARN", "static variables in functions: count"))
+
+	def test_the_objects_of_flto_on_a_mac(self):
+		# The .o files hold no machine code yet: no address, and other sections.
+		check = self.globals_of("""\
+---------------- D _g_count
+---------------- s _g_table
+---------------- S _g_public_table
+---------------- T _main
+                 U _write
+""", """\
+---------------- (LTO,DATA) external _g_count
+---------------- (LTO,RODATA) non-external _g_table
+---------------- (LTO,RODATA) external _g_public_table
+---------------- (LTO,CODE) external _main
+                 (undefined) external _write
+""")
+		self.assertEqual((check.status, check.detail), ("KO", "g_count"))
+
+	def test_a_const_table_of_another_file_does_not_hide_a_global_on_a_mac(self):
+		# int table[3]; in a file, extern in the second one, static const int table[3] in the third.
+		check = self.globals_of("""\
+
+a.o:
+0000000000000000 S _table
+
+b.o:
+                 U _table
+
+c.o:
+0000000000000010 s _table
+""", """\
+
+a.o:
+0000000000000000 (__DATA,__common) external _table
+
+b.o:
+                 (undefined) external _table
+
+c.o:
+0000000000000010 (__TEXT,__const) non-external _table
+""")
+		self.assertEqual((check.status, check.detail), ("KO", "table"))
+
+	def test_no_nm_at_all_is_a_skip(self):
+		for platform in ("darwin", "linux"):
+			self.assertEqual(self.globals_of(None, platform=platform).status, "SKIP")
+
+	def test_the_same_files_on_linux(self):
+		for lines, expected in (
+			("0000000000000000 r g_table\n0000000000000000 T put\n                 U write\n", ("OK", "")),
+			("0000000000000000 B g_count\n0000000000000000 T get\n0000000000000000 d g_hidden\n", ("KO", "g_count, g_hidden")),
+			("0000000000000000 b count.1\n0000000000000000 d count.2\n0000000000000000 T next\n0000000000000000 r steps.0\n",
+				("WARN", "static variables in functions: count"))):
+			check = self.globals_of(lines, platform="linux")
+			self.assertEqual((check.status, check.detail), expected)
+
+	def test_the_canary_of_the_compiler_is_allowed_on_a_mac(self):
+		check = self.externals_of(["___stack_chk_fail", "___stack_chk_guard", "_free", "_malloc", "_write", "dyld_stub_binder"])
+		self.assertEqual((check.status, check.detail), ("OK", ""))
+
+	def test_what_clang_puts_for_a_loop_is_a_warning_on_a_mac(self):
+		# With -O2: int tab[500] = {0} (__bzero on x86_64, bzero on arm64), and a loop that writes the same number.
+		check = self.externals_of(["___bzero", "_memset_pattern16", "_write"])
+		self.assertEqual((check.status, check.detail), ("WARN", "__bzero, memset_pattern16: maybe put there by the compiler"))
+
+	def test_they_stay_forbidden_on_linux(self):
+		check = self.externals_of(["__bzero", "write"], platform="linux")
+		self.assertEqual((check.status, check.detail), ("KO", "not allowed: __bzero"))
+
+	def test_a_forbidden_function_on_a_mac(self):
+		check = self.externals_of(["___stack_chk_guard", "_printf", "_write"])
+		self.assertEqual((check.status, check.detail), ("KO", "not allowed: printf"))
 
 GOOD = "int\tmain(void)\n{\n\treturn (0);\n}\n"
 BAD = "/* BAD_NORM */\n" + GOOD

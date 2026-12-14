@@ -9,7 +9,7 @@
 ## Checklist
 
 - [ ] `python3 -W error::ResourceWarning -m unittest` passes on Python 3.10 and on a recent 3.x
-- [ ] No working push_swap and no subject PDF in the commits
+- [ ] No working push_swap in C and no subject PDF in the commits
 - [ ] If `--json` or `--stream` changed: the matching change in 42pal
 - [ ] If the panel of the suites changed: 42pal, Linerator and Printerator too
 - [ ] If a text the user sees changed: its French in `pswap/locales/fr.json`

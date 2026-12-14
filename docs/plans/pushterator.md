@@ -13,7 +13,7 @@ Un testeur de **push_swap**, autonome, avec l'interface de 42pal : le logo 42PAL
 - **Technique** : Python 3.10, bibliothèque standard pour le cœur ; l'interface reprend textual et rich copiés de 42pal (`vendor/`), rien à installer.
 - **Langues** : l'anglais sert de clé, `locales/fr.json` comme dans 42pal. La langue : `--lang`, sinon `PAL42_LANG`, sinon celle de `~/.42pal/settings.json`, sinon l'anglais.
 - **Extras de la première version** : visualiseur animé, checker bonus, fuites avec valgrind, Makefile et norme.
-- **Aucun texte de sujet de 42** dans le dépôt, et **aucune vraie solution de push_swap** : les faux programmes des tests sont des tris naïfs en Python.
+- **Aucun texte de sujet de 42** dans le dépôt, et **aucun push_swap en C qui marche** : les faux programmes des tests sont écrits en Python (un tri par sélection et un tri par base), et personne ne peut les rendre.
 
 ## Ce qui est vérifié
 

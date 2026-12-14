@@ -1,4 +1,4 @@
-"""Fake push_swap programs for the tests: naive sorts in Python, never a real solution.
+"""Fake push_swap programs for the tests: two sorts in Python, which nobody can hand in, never a working one in C.
 
 make_push_swap(folder, mode) writes an executable that reads its arguments
 like a C program would (a sign, digits, the range of an int, no duplicate),

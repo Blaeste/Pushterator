@@ -143,12 +143,12 @@ benchmarks has its levels too (`{"key": "bench_100", "name": "100 numbers", "gro
 python3 -m unittest
 ```
 
-The tests use fake push_swap programs written in Python (naive sorts, never a real solution) and small C
-projects. The interface uses textual and rich, copied into `vendor/` (see
-[vendor/README.md](vendor/README.md)); the core (`pswap/` outside `cli/`) is standard library only. Many
-files are shared with Linerator and Printerator, the testers of get_next_line and ft_printf: that kit is listed
-in `KIT.sha256`, and CONTRIBUTING.md says how to change it. The plan, in French, is in
-[docs/plans/pushterator.md](docs/plans/pushterator.md).
+The tests use fake push_swap programs written in Python (a selection sort and a radix sort), which nobody can
+hand in, and small C projects: never a working push_swap in C. The interface uses textual and rich, copied
+into `vendor/` (see [vendor/README.md](vendor/README.md)); the core (`pswap/` outside `cli/`) is standard
+library only. Many files are shared with Linerator and Printerator, the testers of get_next_line and
+ft_printf: that kit is listed in `KIT.sha256`, and CONTRIBUTING.md says how to change it. The plan, in French,
+is in [docs/plans/pushterator.md](docs/plans/pushterator.md).
 
 Before a pull request, read [CONTRIBUTING.md](CONTRIBUTING.md).
 
