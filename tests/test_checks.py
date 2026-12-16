@@ -118,10 +118,6 @@ class TestTheMakefile(unittest.TestCase):
 			self.assertEqual(self.files(scratch), project)
 			self.assertEqual(scratch.make("re")[0], 0)
 		self.assertEqual(self.files(workspace), before)
-		with workspace.scratch(clean=True) as scratch:
-			self.assertEqual(sorted(path.name for path in scratch.path.iterdir()), ["Makefile", "main.c", "program"])
-			self.assertEqual(scratch.make()[0], 0)
-		self.assertEqual(self.files(workspace), before)
 		for error in (KeyboardInterrupt, ValueError):
 			with self.assertRaises(error), mock.patch.object(checks.Workspace, "make", side_effect=error):
 				workspace.dry_run("all")
@@ -145,12 +141,11 @@ class TestTheMakefile(unittest.TestCase):
 		(self.project / "docs").chmod(0o555)
 		workspace = self.workspace("cache:\n\tmkdir cache && touch cache/file && chmod 555 cache\n", first=("cache", ""))
 		before = self.files(workspace)
-		for clean in (False, True):
-			with workspace.scratch(clean) as scratch:
-				self.assertEqual([oct((scratch.path / name).stat().st_mode & 0o777) for name in ("docs", "docs/inside", "cache")],
-					["0o555"] * 3)
-				self.assertTrue((scratch.path / "cache" / "file").is_file())
-			self.assertEqual(self.files(workspace), before)
+		with workspace.scratch() as scratch:
+			self.assertEqual([oct((scratch.path / name).stat().st_mode & 0o777) for name in ("docs", "docs/inside", "cache")],
+				["0o555"] * 3)
+			self.assertTrue((scratch.path / "cache" / "file").is_file())
+		self.assertEqual(self.files(workspace), before)
 		self.assertEqual(self.relink(workspace), {"make.cc": "OK", "make.flags": "OK", "make.relink": "OK"})
 		workspace.cleanup()
 		self.assertFalse(workspace.root.exists())
@@ -180,9 +175,8 @@ class TestTheMakefile(unittest.TestCase):
 						self.skipTest("nothing is forbidden to root")
 					workspace = self.workspace(f"{name}:\n\t{leaves}\nlast.o: main.c\n\tcc {flags} -c main.c -o last.o\n",
 						first=(name, f"{name} last.o"))
-					for clean in (False, True):
-						with self.assertRaises(OSError), workspace.scratch(clean):
-							pass
+					with self.assertRaises(OSError), workspace.scratch():
+						pass
 					self.assertEqual(self.relink(workspace), {"make.cc": "OK", "make.flags": status, "make.relink": "OK"})
 					self.assertEqual([path.name for path in workspace.root.iterdir()], ["project"])
 					workspace.cleanup()

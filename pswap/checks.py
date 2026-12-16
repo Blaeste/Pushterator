@@ -101,9 +101,8 @@ class Workspace:
 		shutil.copytree(self.source, self.path, symlinks=True, ignore=_built(self.source))
 
 	@contextmanager
-	def scratch(self, clean=False):
-		"""A throwaway copy of the copy, a Workspace, then removed: the same files and dates, or with `clean` without
-		what make builds.
+	def scratch(self):
+		"""A throwaway copy of the copy, a Workspace, then removed: the same files and dates.
 
 		What make does there changes neither the files of the copy nor their
 		dates. It is in the folder of this workspace: cleanup() would remove it
@@ -114,7 +113,7 @@ class Workspace:
 		scratch.root = Path(tempfile.mkdtemp(prefix="scratch-", dir=self.root))
 		scratch.path = scratch.root / self.path.name
 		try:
-			shutil.copytree(self.path, scratch.path, symlinks=True, ignore=_built(self.path) if clean else None)
+			shutil.copytree(self.path, scratch.path, symlinks=True)
 			yield scratch
 		finally:
 			scratch.cleanup()
