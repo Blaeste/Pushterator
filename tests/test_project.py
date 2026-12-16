@@ -349,7 +349,8 @@ class TestCallocInAProgram(ProjectTestCase):
 		project = self.project("project")
 		with (project / "Makefile").open("a") as makefile:
 			makefile.write("\nbonus.o: bonus.c\n\t@$(CC) $(CFLAGS) -O2 -c bonus.c -o bonus.o\n")
-		(project / "bonus.c").write_text("#include <stdlib.h>\n\nint\tmain(void)\n{\n\treturn (calloc(2, 2) == NULL);\n}\n")
+		# ft_calloc is not static: its call to calloc stays, whatever the compiler (clang -O2 removes a calloc it can see).
+		(project / "bonus.c").write_text(CALLOC + "\nint\tmain(void)\n{\n\treturn (ft_calloc(2, 2) == NULL);\n}\n")
 		checks = self.verdict(project)[1]
 		self.assertEqual((checks["code.externals"].status, checks["bonus.externals"].status), ("KO", "WARN"))
 
