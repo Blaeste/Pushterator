@@ -23,5 +23,14 @@ ROOT=$(CDPATH= cd -P -- "$(dirname -- "$script")" && pwd -P) || exit 1
 PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
 export PYTHONPATH
 
-# A python3 older than 3.10 is told so in one line, by pswap/__main__.py.
-exec python3 -m pswap "$@"
+# Not python3 -m pswap: -m (like -c) puts the current folder first in sys.path,
+# before PYTHONPATH, and a pswap/ or a json.py in the folder of the student
+# would run instead of the tester. Python 3.10 has no -P to leave it out. So -c
+# takes out the folder it put first (""), then runs pswap as -m does. It parses
+# on any python3: one older than 3.10 is told so in one line, by
+# pswap/__main__.py.
+exec python3 -c 'import sys
+if sys.path[:1] == [""]:
+	del sys.path[0]
+import runpy
+runpy._run_module_as_main("pswap")' "$@"

@@ -1,6 +1,6 @@
 """Kit file, the same in Pushterator, Linerator and Printerator: change it in Pushterator, then run tools/sync_kit.py.
 
-python3 -m <package>: what the launcher of the tester runs.
+Run as python3 -m <package> runs it: by the launcher of the tester (with python3 -c, see there), or by hand.
 """
 
 import sys

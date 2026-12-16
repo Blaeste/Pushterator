@@ -1,6 +1,7 @@
 """Kit file, renamed for each tester: change it where KIT.sha256 says the kit comes from, then run tools/sync_kit.py.
 
 The ./pushterator launcher on older systems: an older python3 is told plainly, and readlink -f is not needed.
+What the current folder holds never runs in place of the tester: a pswap/, a json.py.
 
 macOS's own python3 (Xcode tools) is 3.9, and its readlink has no -f before
 macOS 12.3. Neither is on this machine: a python3 and a readlink first in
@@ -43,8 +44,19 @@ PYTHON3 = '#!/bin/sh\nexec {python} "$@"\n'
 # A python3 that says it is 3.9.6: the sitecustomize of its folder, run at its start, changes sys.version_info.
 OLD_PYTHON3 = '#!/bin/sh\nPYTHONPATH={folder}${{PYTHONPATH:+:$PYTHONPATH}}\nexport PYTHONPATH\nexec {python} "$@"\n'
 SITECUSTOMIZE = 'import sys\nsys.version_info = (3, 9, 6, "final", 0)\n'
-# The stand-in pswap: where it is, where it runs, its arguments.
-STAND_IN = "import json, os, sys\nprint(json.dumps([__file__, os.getcwd(), sys.argv[1:]]))\n"
+# The stand-in pswap: where it is, where it runs, its arguments, its name and where Python looks for modules.
+STAND_IN = "import json, os, sys\nprint(json.dumps([__file__, os.getcwd(), sys.argv[1:], __name__, sys.path]))\n"
+# What a folder of the student may hold, named like what the tester imports: run instead of it, it says so.
+DECOY = 'import sys\nsys.exit("the decoy {name} of the current folder ran")\n'
+
+def decoys(folder):
+	"""In `folder`: a pswap package, and modules named like those of Python that the tester and its start import."""
+	(folder / "pswap").mkdir(parents=True)
+	(folder / "pswap" / "__init__.py").write_text(DECOY.format(name="pswap"), encoding="utf-8")
+	(folder / "pswap" / "__main__.py").write_text(DECOY.format(name="pswap"), encoding="utf-8")
+	for name in ("runpy", "argparse", "json"):
+		(folder / f"{name}.py").write_text(DECOY.format(name=name), encoding="utf-8")
+	return folder
 
 def write_script(path, text):
 	path.write_text(text, encoding="utf-8")
@@ -139,12 +151,22 @@ class TestTheFolderOfTheLauncher(unittest.TestCase):
 		return path
 
 	def assertRunsTheCopy(self, script, cwd=None, env=None):
-		"""Run with two arguments: the stand-in runs, from the folder of the copy, in `cwd`, with both."""
+		"""Run with two arguments: the stand-in runs as __main__, from the folder of the copy, in `cwd`, with both.
+
+		Python looks for modules in the folder of the copy first, never in
+		the current folder: return the rest of sys.path.
+		"""
 		cwd = cwd or self.elsewhere
 		done = run([script, "two words", "--plain"], cwd, env or self.env)
 		self.assertEqual(done.returncode, 0, done.stderr)
-		self.assertEqual(json.loads(done.stdout),
-			[str(self.folder / "pswap" / "__main__.py"), str(cwd), ["two words", "--plain"]])
+		where, ran_in, args, name, path = json.loads(done.stdout)
+		self.assertEqual([where, ran_in, args, name],
+			[str(self.folder / "pswap" / "__main__.py"), str(cwd), ["two words", "--plain"], "__main__"])
+		self.assertEqual(path[0], str(self.folder))
+		self.assertNotIn("", path)
+		if cwd != self.folder:
+			self.assertNotIn(str(cwd), path)
+		return path[1:]
 
 	def test_the_fake_readlink_has_no_f(self):
 		"""As on macOS before 12.3: the launcher as it was, readlink -f, fails with it."""
@@ -188,10 +210,40 @@ class TestTheFolderOfTheLauncher(unittest.TestCase):
 		env = {**self.env, "CDPATH": str(self.tmp / "decoy")}
 		self.assertRunsTheCopy("the clone/pushterator", cwd=self.tmp, env=env)
 
+	def test_a_pswap_folder_where_it_runs_is_not_run(self):
+		"""python3 -m would put the current folder first in sys.path: its pswap/, its runpy.py would run instead."""
+		self.assertRunsTheCopy(self.launcher, cwd=decoys(self.tmp / "decoys"))
+
+	def test_the_pythonpath_of_the_user_comes_after(self):
+		mine = self.tmp / "my modules"
+		path = self.assertRunsTheCopy(self.launcher, env={**self.env, "PYTHONPATH": f"{mine}{os.pathsep}{self.tmp}"})
+		self.assertEqual(path[:2], [str(mine), str(self.tmp)])
+
 	def test_the_real_launcher_through_two_symlinks(self):
 		first = self.link(self.tmp / "my bin" / "pushterator", LAUNCHER)
 		second = self.link(self.tmp / "other bin" / "tester", os.path.relpath(first, self.tmp / "other bin"))
 		done = run([second, "--version"], self.elsewhere, self.env)
+		self.assertEqual((done.returncode, done.stdout, done.stderr), (0, f"pushterator {__version__}\n", ""))
+
+class TestTheRealLauncherAmongDecoys(unittest.TestCase):
+	"""The real ./pushterator run from a folder of decoys: the real tester runs."""
+
+	def setUp(self):
+		tmp = tempfile.TemporaryDirectory()
+		self.addCleanup(tmp.cleanup)
+		self.folder = decoys(Path(tmp.name).resolve() / "work")
+		# The python3 of the tests first in PATH: 3.10 when the suite runs on /usr/bin/python3.
+		self.env = first_in_path(fake_folder(tmp.name, "bin", python3=PYTHON3.format(python=shlex.quote(sys.executable))))
+
+	def test_the_launcher(self):
+		done = run([LAUNCHER, "--version"], self.folder, self.env)
+		self.assertEqual((done.returncode, done.stdout, done.stderr), (0, f"pushterator {__version__}\n", ""))
+
+	def test_through_a_symlink(self):
+		link = Path(self.folder) / "bin" / "pushterator"
+		link.parent.mkdir()
+		link.symlink_to(LAUNCHER)
+		done = run([link, "--version"], self.folder, self.env)
 		self.assertEqual((done.returncode, done.stdout, done.stderr), (0, f"pushterator {__version__}\n", ""))
 
 if __name__ == "__main__":
