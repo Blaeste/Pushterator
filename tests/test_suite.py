@@ -11,7 +11,7 @@ from pswap.cases import BENCH_MODE, NO_OPERATION, Case, build_cases, naive_opera
 from pswap.disorder import disorder, regime
 from pswap.run import Run, too_long_text
 from pswap.stacks import OPERATIONS
-from pswap.suite import Result, judge, judge_all, judge_leak, measure_complexity, run_suite
+from pswap.suite import Result, find_total, judge, judge_all, judge_leak, measure_complexity, run_suite
 from tests.fakes import make_checker, make_push_swap
 
 def by_name(results):
@@ -283,6 +283,16 @@ class TestTheTotalInBench(unittest.TestCase):
 		numbers = near_half(80)
 		report = bench_report(numbers, naive_operations(numbers), "O(n log n)", total="[bench] total disorder: 49.93%")
 		self.assertIn("the total of", bench_run(numbers, "", report=report).detail)
+
+	def test_a_whole_percent_is_no_total(self):
+		"""Total disorder: 35% is no total, and the real total after it is still found."""
+		numbers = near_half(80)
+		report = bench_report(numbers, naive_operations(numbers), "O(n log n)", total="[bench] Total disorder: 35%")
+		self.assertIn("the total of", bench_run(numbers, "", report=report).detail)
+		self.assertIsNone(find_total("Total disorder: 35 %\n"))
+		self.assertIsNone(find_total("operations: 35%\n"))
+		self.assertEqual(find_total("Total disorder: 35%\ntotal_ops: 7997\n"), "7997")
+		self.assertEqual(find_total("Total disorder: 35%\nops 7997\n"), "7997")
 
 class TestTheDisorderMeasured(unittest.TestCase):
 	"""The class expected of the adaptive strategy comes from the disorder of its numbers, measured."""

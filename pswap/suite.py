@@ -206,9 +206,10 @@ def judge(case, run, timeout=10):
 PERCENT = re.compile(r"(\d+(?:[.,](\d+))?)\s*%")
 CLASS = re.compile(r"O\s*\([^)]*\)")
 # The total of the operations, where the subject puts it: after "total" on its line ("total_ops: 7997",
-# "Total operations: 7997"), else right after "ops" or "operations"; a whole number, never one of the disorder.
-TOTALS = (re.compile(r"(?i)(?<![a-z])total[^\d\n]{0,30}(\d+)(?!\d)(?![.,]\d)"),
-	re.compile(r"(?i)(?<![a-z])(?:ops|operations)(?![a-z])[^\w\n]{0,4}(\d+)(?!\d)(?![.,]\d)"))
+# "Total operations: 7997"), else right after "ops" or "operations"; a whole number, never one of the disorder
+# ("49.93%", "Total disorder: 35%").
+TOTALS = (re.compile(r"(?i)(?<![a-z])total[^\d\n]{0,30}(\d+)(?!\d)(?![.,]\d)(?![ \t]*%)"),
+	re.compile(r"(?i)(?<![a-z])(?:ops|operations)(?![a-z])[^\w\n]{0,4}(\d+)(?!\d)(?![.,]\d)(?![ \t]*%)"))
 
 def find_total(report):
 	"""The total of the operations a report of --bench gives, as a str, or None."""
