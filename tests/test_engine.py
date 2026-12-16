@@ -167,7 +167,13 @@ class TestTheCommandLine(EngineTestCase):
 		title, lines = "Unreadable file in the project: pipe", ["pipe: a named pipe"]
 		if os.geteuid() != 0:
 			(project / "secret.c").touch(0o000)
-			title, lines = "2 unreadable files in the project: pipe, secret.c", lines + ["secret.c: Permission denied"]
+			# A folder that can be listed but not entered (chmod -R 644 .).
+			(project / "srcs").mkdir()
+			(project / "srcs" / "a.c").touch()
+			(project / "srcs").chmod(0o644)
+			self.addCleanup((project / "srcs").chmod, 0o700)
+			title = "3 unreadable files in the project: pipe, secret.c, srcs/a.c"
+			lines += ["secret.c: Permission denied", "srcs/a.c: Permission denied"]
 		temporary = self.folder / "tmp"
 		temporary.mkdir()
 		path = self.folder / "out.json"

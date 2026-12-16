@@ -118,7 +118,9 @@ def _copy(source, target, ignore=None, stand_ins=False):
 	link and not what it points to). What cannot be read (a file or a folder
 	nobody may read, a named pipe, a socket) is, with `stand_ins`, there
 	empty, with the same rights and dates (a named pipe stays one): make -n
-	only asks whether it is there and how old it is. `ignore(folder, names)`
+	only asks whether it is there and how old it is; what is in a folder
+	that can be listed but not entered (chmod 644) is left out, as make
+	cannot see it either. `ignore(folder, names)`
 	as for shutil.copytree. OSError when something cannot be written in
 	`target` (no room left).
 	"""
@@ -143,7 +145,13 @@ def _copy(source, target, ignore=None, stand_ins=False):
 			if entry.name in skipped:
 				continue
 			path, copied = entry.path, os.path.join(into, entry.name)
-			mode = entry.stat(follow_symlinks=False).st_mode
+			try:
+				mode = entry.stat(follow_symlinks=False).st_mode
+			except OSError as error:
+				# In a folder that can be listed but not entered (chmod 644): make cannot see it either.
+				if not stand_ins:
+					unreadable.append((name(path), error.strerror or str(error)))
+				continue
 			if stat.S_ISLNK(mode):
 				real = os.path.realpath(path)
 				if real == top or real.startswith(top + os.sep):

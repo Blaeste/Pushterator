@@ -209,7 +209,9 @@ class TestTheMakefile(unittest.TestCase):
 		"""What make may leave in the copy that cannot be read: (name, command). Nothing is forbidden to root."""
 		leaves = [("pipe", "mkfifo pipe")]
 		if os.geteuid() != 0:
-			leaves += [("secret", "touch secret && chmod 000 secret"), ("closed", "mkdir closed && chmod 000 closed")]
+			leaves += [("secret", "touch secret && chmod 000 secret"), ("closed", "mkdir closed && chmod 000 closed"),
+				# Listed but not entered (chmod -R 644 .): what it holds cannot be seen, by make either.
+				("listed", "mkdir listed && touch listed/file && chmod 644 listed")]
 		return leaves
 
 	def test_a_scratch_copy_holds_a_stand_in_for_what_cannot_be_read(self):
@@ -299,6 +301,22 @@ class TestTheCopy(unittest.TestCase):
 			checks.Workspace(self.project)
 		self.assertEqual(sorted(raised.exception.files), expected)
 		self.assertEqual([path.exists() for path in self.made], [False])
+
+	def test_a_folder_that_can_be_listed_but_not_entered(self):
+		"""chmod 644 or 600 on a folder, what chmod -R 644 . does: each file in it is said; nothing is left."""
+		if os.geteuid() == 0:
+			self.skipTest("root enters every folder")
+		srcs = self.project / "srcs"
+		srcs.mkdir()
+		(srcs / "a.c").write_text("")
+		self.addCleanup(srcs.chmod, 0o700)
+		for mode in (0o644, 0o600):
+			with self.subTest(oct(mode)):
+				srcs.chmod(mode)
+				with self.assertRaises(checks.CopyError) as raised:
+					checks.Workspace(self.project)
+				self.assertEqual(raised.exception.files, [("srcs/a.c", "Permission denied")])
+				self.assertFalse(any(path.exists() for path in self.made))
 
 	def test_what_is_not_copied_may_be_unreadable(self):
 		"""What make builds, .git, and what a link out of the project leads to."""
