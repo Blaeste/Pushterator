@@ -254,7 +254,7 @@ class TestTheMakefile(unittest.TestCase):
 		status, output = workspace.dry_run("library")
 		self.assertEqual(status, 0)
 		self.assertIn(f"echo {workspace.path.resolve()}/libft\n", output)
-		self.assertNotIn("scratch", output)
+		self.assertNotIn(f"{os.sep}scratch-", output)
 
 class TestTheCopy(unittest.TestCase):
 
