@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from pswap import checks
+from pswap import checks, run
 
 # FLAGS: more flags; DEPENDS: what a .o depends on, after its .c; FIRST: what comes first, for all and for program.
 MAKEFILE = """CFLAGS = -Wall -Wextra -Werror FLAGS
@@ -187,6 +187,13 @@ class TestTheMakefile(unittest.TestCase):
 					self.assertEqual([path.name for path in workspace.root.iterdir()], ["project"])
 					workspace.cleanup()
 					self.assertFalse(workspace.root.exists())
+
+	def test_what_make_prints_is_capped_like_a_run_of_the_suites(self):
+		workspace = self.workspace("loud:\n\t@yes | head -c 5000000\n")
+		status, output = workspace.make("loud")
+		self.assertNotEqual(status, 0)
+		self.assertLess(len(output), run.MAX_OUTPUT + (1 << 20))
+		self.assertTrue(output.endswith(run.too_long_text(run.MAX_OUTPUT)), output[-200:])
 
 	def test_make_is_read_in_the_copy_itself_when_there_is_no_room_for_another(self):
 		workspace = self.workspace()

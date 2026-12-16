@@ -24,6 +24,7 @@ from pathlib import Path
 
 from . import NAME, tester
 from .i18n import t
+from .run import run_program, too_long_text
 
 OK, KO, WARN, SKIP = "OK", "KO", "WARN", "SKIP"
 FLAGS = ("-Wall", "-Wextra", "-Werror")
@@ -139,16 +140,18 @@ class Workspace:
 		return self.dry_runs[args]
 
 	def make(self, *args, timeout=300):
-		"""Run make in the copy; return (exit code, what it printed). Its messages in English."""
+		"""Run make in the copy; return (exit code, what it printed: its output, then its errors). Its messages in
+		English. Past what a run of the suites may print (run.MAX_OUTPUT), it is stopped."""
 		env = dict(os.environ, LC_ALL="C", LANG="C", MAKEFLAGS="")
-		try:
-			done = subprocess.run(["make", "-C", str(self.path), *args], capture_output=True, text=True,
-				errors="replace", timeout=timeout, env=env, stdin=subprocess.DEVNULL)
-		except subprocess.TimeoutExpired:
+		done = run_program("make", ["-C", str(self.path), *args], timeout=timeout, text=True, env=env)
+		if done.failed is not None:
+			return 127, t("make cannot run: {error}", error=done.failed)
+		if done.timed_out:
 			return 124, t("make took more than {seconds} s", seconds=timeout)
-		except OSError as error:
-			return 127, t("make cannot run: {error}", error=error)
-		return done.returncode, done.stdout + done.stderr
+		output = done.stdout + done.stderr
+		if done.too_long:
+			return 1, f"{output}\n{too_long_text(done.too_long)}"
+		return done.code, output
 
 	def has(self, name):
 		return (self.path / name).is_file()
