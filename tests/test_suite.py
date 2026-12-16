@@ -11,7 +11,7 @@ from pswap.cases import BENCH_MODE, NO_OPERATION, Case, build_cases, naive_opera
 from pswap.disorder import disorder, regime
 from pswap.run import Run, too_long_text
 from pswap.stacks import OPERATIONS
-from pswap.suite import Result, judge, judge_all, judge_leak, measure_complexity, run_suite
+from pswap.suite import Result, find_total, judge, judge_all, judge_leak, measure_complexity, run_suite
 from tests.fakes import make_checker, make_push_swap
 
 def by_name(results):
@@ -264,11 +264,12 @@ class TestTheTotalInBench(unittest.TestCase):
 
 	def test_no_total_of_no_operation(self):
 		"""0 operations: the 0 of 0.00% or of sa: 0 is no total."""
+		# No selector: the adaptive strategy, O(n²) for a disorder of 0.
 		case = Case("bench_mode/sorted", ("--bench", "1", "2", "3", "4"), BENCH_MODE)
-		result = judge(case, Run("", bench_report([1, 2, 3, 4], [], "O(n log n)", total=None), 0))
+		result = judge(case, Run("", bench_report([1, 2, 3, 4], [], "O(n²)", total=None), 0))
 		self.assertEqual(result.status, "FAIL")
 		self.assertIn("the total of 0 operations is missing", result.detail)
-		result = judge(case, Run("", bench_report([1, 2, 3, 4], [], "O(n log n)"), 0))
+		result = judge(case, Run("", bench_report([1, 2, 3, 4], [], "O(n²)"), 0))
 		self.assertEqual(result.status, "PASS")
 
 	def test_a_wrong_total(self):
@@ -283,6 +284,16 @@ class TestTheTotalInBench(unittest.TestCase):
 		numbers = near_half(80)
 		report = bench_report(numbers, naive_operations(numbers), "O(n log n)", total="[bench] total disorder: 49.93%")
 		self.assertIn("the total of", bench_run(numbers, "", report=report).detail)
+
+	def test_a_whole_percent_is_no_total(self):
+		"""Total disorder: 35% is no total, and the real total after it is still found."""
+		numbers = near_half(80)
+		report = bench_report(numbers, naive_operations(numbers), "O(n log n)", total="[bench] Total disorder: 35%")
+		self.assertIn("the total of", bench_run(numbers, "", report=report).detail)
+		self.assertIsNone(find_total("Total disorder: 35 %\n"))
+		self.assertIsNone(find_total("operations: 35%\n"))
+		self.assertEqual(find_total("Total disorder: 35%\ntotal_ops: 7997\n"), "7997")
+		self.assertEqual(find_total("Total disorder: 35%\nops 7997\n"), "7997")
 
 class TestTheDisorderMeasured(unittest.TestCase):
 	"""The class expected of the adaptive strategy comes from the disorder of its numbers, measured."""
@@ -301,6 +312,24 @@ class TestTheDisorderMeasured(unittest.TestCase):
 		self.assertEqual(round(disorder(numbers), 4), 0.502)
 		self.assertEqual(bench_run(numbers, "O(n log n)", made_for="medium").status, "PASS")
 		self.assertIn("O(n log n) is expected", bench_run(numbers, "O(n√n)", made_for="medium").detail)
+
+	def test_no_selector_is_the_adaptive_strategy(self):
+		"""--bench alone runs the adaptive strategy, the default: its class is checked as with --adaptive."""
+		numbers = near_half(70)
+		operations = naive_operations(numbers)
+
+		def run(name):
+			return Run("".join(operation + "\n" for operation in operations), bench_report(numbers, operations, name), 0)
+
+		for selector in ((), ("--adaptive",)):
+			case = Case("bench_mode/random_100", (*selector, "--bench", *map(str, numbers)), BENCH_MODE)
+			self.assertEqual(judge(case, run("O(n√n)")).status, "PASS", selector)
+			warned = judge(case, run("O(n log n)"))
+			self.assertEqual(warned.status, "WARN", selector)
+			self.assertIn("O(n√n) is expected for a disorder of 48.79%", warned.detail)
+		# Another selector: its own strategy, not the adaptive one.
+		case = Case("bench_mode/with_a_selector", ("--complex", "--bench", *map(str, numbers)), BENCH_MODE)
+		self.assertEqual(judge(case, run("O(n log n)")).status, "PASS")
 
 	def test_the_numbers_of_a_regime_are_measured_in_it(self):
 		for seed in range(1, 31):
