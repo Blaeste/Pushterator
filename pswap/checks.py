@@ -7,14 +7,17 @@ asks for, and the norm. Each tester's project.py calls them, in its order,
 between its own checks.
 
 The project itself is never touched: everything happens in a copy, made
-without what make builds, so that make starts from nothing. Each check gives
-OK or KO; WARN (to look at) and SKIP (could not be checked) are not counted.
+without what make builds, so that make starts from nothing. Nothing out of
+the copy is written either: a link that leads out of the project is not
+copied. Each check gives OK or KO; WARN (to look at) and SKIP (could not be
+checked) are not counted.
 """
 
 import copy
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -59,7 +62,7 @@ def tail(text, lines=12):
 	return "\n".join(text.strip().splitlines()[-lines:])
 
 def _built(source):
-	"""What shutil.copytree must ignore to copy the project `source` without what make builds.
+	"""What _copy must ignore to copy the project `source` without what make builds.
 
 	Never copied: .git, the .o and .a files, what starts with the name of the
 	tester, and at the root what make builds (tester.BUILT).
@@ -74,6 +77,99 @@ def _built(source):
 		return skipped
 
 	return ignore
+
+class CopyError(Exception):
+	"""The project holds files the tester cannot read: files, [(path in the project, why)]."""
+
+	def __init__(self, files):
+		super().__init__(files)
+		self.files = files
+
+def copy_error(files):
+	"""The title and the detail of the error of a project that holds `files` the tester cannot read (CopyError)."""
+	names = [name for name, _ in files]
+	if len(names) == 1:
+		title = t("Unreadable file in the project: {file}", file=names[0])
+	else:
+		title = t("{count} unreadable files in the project: {files}", count=len(names),
+			files=", ".join(names[:3]) + (", …" if len(names) > 3 else ""))
+	lines = [t("{file}: {reason}", file=name, reason=reason) for name, reason in files[:10]]
+	if len(files) > 10:
+		lines.append("…")
+	lines.append(t("The tests cannot run: make these files readable (chmod u+r) or remove them, then run again."))
+	return title, "\n".join(lines)
+
+def _why(mode):
+	"""Why what is neither a folder, a link nor a regular file cannot be copied."""
+	if stat.S_ISFIFO(mode):
+		return t("a named pipe")
+	return t("a socket") if stat.S_ISSOCK(mode) else t("a device")
+
+def _copy(source, target, ignore=None, stand_ins=False):
+	"""Copy the folder `source` to `target`, with the rights and the dates of all it holds; return what cannot be
+	read in it, [(path in `source`, why)].
+
+	A link stays a link when it leads inside `source`: then it leads to the
+	same place inside `target`, even when it gives the whole path of
+	`source`. One that leads out of `source` is left out, so that nothing
+	done in `target` changes a folder of the student (at 42, git pushes the
+	link and not what it points to). What cannot be read (a file or a folder
+	nobody may read, a named pipe, a socket) is, with `stand_ins`, there
+	empty, with the same rights and dates (a named pipe stays one): make -n
+	only asks whether it is there and how old it is. `ignore(folder, names)`
+	as for shutil.copytree. OSError when something cannot be written in
+	`target` (no room left).
+	"""
+	top = os.path.realpath(source)
+	unreadable = []
+
+	def name(path):
+		relative = os.path.relpath(path, source)
+		return str(source) if relative == "." else relative
+
+	def walk(folder, into):
+		os.mkdir(into)
+		try:
+			with os.scandir(folder) as found:
+				entries = sorted(found, key=lambda entry: entry.name)
+		except OSError as error:
+			entries = []
+			if not stand_ins:
+				unreadable.append((name(folder), error.strerror or str(error)))
+		skipped = ignore(folder, [entry.name for entry in entries]) if ignore else ()
+		for entry in entries:
+			if entry.name in skipped:
+				continue
+			path, copied = entry.path, os.path.join(into, entry.name)
+			mode = entry.stat(follow_symlinks=False).st_mode
+			if stat.S_ISLNK(mode):
+				real = os.path.realpath(path)
+				if real == top or real.startswith(top + os.sep):
+					os.symlink(os.path.relpath(os.path.join(target, os.path.relpath(real, top)), into), copied)
+					shutil.copystat(path, copied, follow_symlinks=False)
+				continue
+			if stat.S_ISDIR(mode):
+				walk(path, copied)
+				continue
+			why = None if stat.S_ISREG(mode) else _why(mode)
+			if why is None:
+				try:
+					shutil.copy2(path, copied)
+					continue
+				except PermissionError as error:
+					why = error.strerror
+			if not stand_ins:
+				unreadable.append((name(path), why))
+				continue
+			if stat.S_ISFIFO(mode):
+				os.mkfifo(copied)
+			else:
+				open(copied, "x").close()
+			shutil.copystat(path, copied)
+		shutil.copystat(folder, into)
+
+	walk(source, target)
+	return unreadable
 
 def _remove(root):
 	"""Remove the folder `root`, and the read-only folders in it, that rmtree alone leaves with their files.
@@ -90,7 +186,11 @@ def _remove(root):
 	shutil.rmtree(root, ignore_errors=True)
 
 class Workspace:
-	"""A copy of the project in a temporary folder, without what make builds; the tests may build there too."""
+	"""A copy of the project in a temporary folder, without what make builds; the tests may build there too.
+
+	CopyError when the project holds what the tester cannot read: then
+	nothing is left in the temporary folder.
+	"""
 
 	def __init__(self, source):
 		self.source = Path(source).resolve()
@@ -98,22 +198,28 @@ class Workspace:
 		self.path = self.root / (self.source.name or "project")
 		# What dry_run() found, by arguments.
 		self.dry_runs = {}
-		shutil.copytree(self.source, self.path, symlinks=True, ignore=_built(self.source))
+		try:
+			unreadable = _copy(self.source, self.path, ignore=_built(self.source))
+			if unreadable:
+				raise CopyError(unreadable)
+		except BaseException:
+			self.cleanup()
+			raise
 
 	@contextmanager
 	def scratch(self):
 		"""A throwaway copy of the copy, a Workspace, then removed: the same files and dates.
 
 		What make does there changes neither the files of the copy nor their
-		dates. It is in the folder of this workspace: cleanup() would remove it
-		too. OSError when it cannot be made whole: no room left, or make left a
-		named pipe or a file nobody can read.
+		dates. What make left in the copy that cannot be read is there empty
+		(_copy). It is in the folder of this workspace: cleanup() would remove
+		it too. OSError when it cannot be made: no room left.
 		"""
 		scratch = copy.copy(self)
 		scratch.root = Path(tempfile.mkdtemp(prefix="scratch-", dir=self.root))
 		scratch.path = scratch.root / self.path.name
 		try:
-			shutil.copytree(self.path, scratch.path, symlinks=True)
+			_copy(self.path, scratch.path, stand_ins=True)
 			yield scratch
 		finally:
 			scratch.cleanup()

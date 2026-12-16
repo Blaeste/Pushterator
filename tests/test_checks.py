@@ -38,6 +38,15 @@ re: fclean all
 INCLUDE = "-include $(OBJS:.o=.d)\n"
 DEPENDENCIES = "%.d: %.c\n\tcc -MM $< -o $@\n\n" + INCLUDE
 
+def snapshot(folder):
+	"""Each path under `folder` with its kind, rights, date and what a file holds (never through a named pipe)."""
+	found = {}
+	for path in sorted(Path(folder).rglob("*")):
+		info = path.lstat()
+		found[path.relative_to(folder).as_posix()] = (info.st_mode, info.st_mtime_ns,
+			path.read_bytes() if path.is_file() and not path.is_symlink() else None)
+	return found
+
 class TestTheMakefile(unittest.TestCase):
 
 	def setUp(self):
@@ -150,37 +159,82 @@ class TestTheMakefile(unittest.TestCase):
 		workspace.cleanup()
 		self.assertFalse(workspace.root.exists())
 
+	def test_a_link_out_of_the_project_is_left_out_of_the_copy(self):
+		"""make would write in a folder of the student: git pushes the link, not what it points to."""
+		outside = self.project.parent / "outside"
+		outside.mkdir()
+		(outside / "Makefile").write_text("all:\n\ttouch built\n")
+		(self.project / "libft").symlink_to(outside)
+		(self.project / "near").symlink_to(Path("..") / "outside")
+		(self.project / "far").symlink_to(Path(*[".."] * len(self.project.parts)) / outside.relative_to("/"))
+		(self.project / "header.h").symlink_to(outside / "Makefile")
+		before = snapshot(outside)
+		workspace = self.workspace("links:\n\t-make -C libft\n\t-make -C far\n\t-touch near/x header.h\n", first=("links", ""))
+		self.assertEqual(sorted(path.name for path in workspace.path.iterdir()), ["Makefile", "header.h", "main.c", "main.o",
+			"program"])
+		self.assertFalse((workspace.path / "header.h").is_symlink())
+		self.assertEqual(self.relink(workspace), {"make.cc": "OK", "make.flags": "OK", "make.relink": "OK"})
+		workspace.cleanup()
+		self.assertEqual(snapshot(outside), before)
+
+	def test_a_link_inside_the_project_leads_inside_the_copy(self):
+		"""Even one written with the whole path of the project, that would lead to the student's folder."""
+		(self.project / "srcs").mkdir()
+		(self.project / "srcs" / "x.h").write_text("")
+		(self.project / "whole").symlink_to(self.project.resolve() / "srcs")
+		(self.project / "short").symlink_to("srcs")
+		(self.project / "srcs" / "back").symlink_to(self.project.resolve())
+		workspace = self.workspace("links:\n\ttouch whole/made\n", first=("links", ""))
+		self.assertFalse((self.project / "srcs" / "made").exists())
+		with workspace.scratch() as scratch:
+			for copy in (workspace, scratch):
+				self.assertEqual([(copy.path / name).resolve() for name in ("whole", "short", "srcs/back/srcs")],
+					[(copy.path / "srcs").resolve()] * 3)
+				self.assertTrue((copy.path / "whole" / "made").is_file())
+
 	def test_what_a_link_points_to_is_never_changed(self):
-		"""It may be a real folder of the student, read-only or not."""
+		"""It may be a real folder of the student, read-only or not; a link make leaves to it is not in a scratch copy."""
 		outside = self.project.parent / "outside"
 		self.read_only(outside)
-		(self.project / "docs").symlink_to(outside)
-		(self.project / "file").symlink_to(outside / "file")
-		workspace = self.workspace("cache:\n\tmkdir cache && ln -s $(shell cd docs && pwd -P) cache/link && chmod 555 cache\n",
+		workspace = self.workspace(f"cache:\n\tmkdir cache && ln -s {outside.resolve()} cache/link && chmod 555 cache\n",
 			first=("cache", ""))
 		with workspace.scratch() as scratch:
-			self.assertEqual([(scratch.path / link).resolve() for link in ("docs", "cache/link")], [outside.resolve()] * 2)
+			self.assertEqual(sorted(path.name for path in (scratch.path / "cache").iterdir()), [])
 		workspace.cleanup()
 		self.assertFalse(workspace.root.exists())
 		self.assertEqual(oct(outside.stat().st_mode & 0o777), "0o555")
 		self.assertEqual((outside / "file").read_text(), "a")
 
-	def test_make_is_read_in_the_copy_itself_when_something_there_cannot_be_copied(self):
-		"""Never in a scratch copy without it: make would stop there, before the commands that come after."""
-		for name, leaves in (("pipe", "mkfifo pipe"), ("secret", "touch secret && chmod 000 secret"),
-			("closed", "mkdir closed && chmod 000 closed")):
+	def unreadable(self):
+		"""What make may leave in the copy that cannot be read: (name, command). Nothing is forbidden to root."""
+		leaves = [("pipe", "mkfifo pipe")]
+		if os.geteuid() != 0:
+			leaves += [("secret", "touch secret && chmod 000 secret"), ("closed", "mkdir closed && chmod 000 closed")]
+		return leaves
+
+	def test_a_scratch_copy_holds_a_stand_in_for_what_cannot_be_read(self):
+		"""With the same rights and date: make -n asks only whether it is there and how old it is. Without it, make
+		would stop there, before the commands that come after."""
+		for name, leaves in self.unreadable():
 			for flags, status in (("-Wall -Wextra -Werror", "OK"), ("", "KO")):
 				with self.subTest(name, flags=flags):
-					if name != "pipe" and os.geteuid() == 0:
-						self.skipTest("nothing is forbidden to root")
 					workspace = self.workspace(f"{name}:\n\t{leaves}\nlast.o: main.c\n\tcc {flags} -c main.c -o last.o\n",
 						first=(name, f"{name} last.o"))
-					with self.assertRaises(OSError), workspace.scratch():
-						pass
+					made = (workspace.path / name).lstat()
+					with workspace.scratch() as scratch:
+						stand_in = (scratch.path / name).lstat()
+						self.assertEqual((stand_in.st_mode, stand_in.st_mtime_ns), (made.st_mode, made.st_mtime_ns))
 					self.assertEqual(self.relink(workspace), {"make.cc": "OK", "make.flags": status, "make.relink": "OK"})
 					self.assertEqual([path.name for path in workspace.root.iterdir()], ["project"])
 					workspace.cleanup()
 					self.assertFalse(workspace.root.exists())
+
+	def test_no_relink_with_dependency_files_and_what_cannot_be_read(self):
+		"""make -n never runs in the copy itself, where it would write the .d files again."""
+		for name, leaves in self.unreadable():
+			with self.subTest(name):
+				workspace = self.workspace(f"{name}:\n\t{leaves}\n" + DEPENDENCIES, depends="%.d", first=(name, ""))
+				self.assertEqual(self.relink(workspace), {"make.cc": "OK", "make.flags": "OK", "make.relink": "OK"})
 
 	def test_what_make_prints_is_capped_like_a_run_of_the_suites(self):
 		workspace = self.workspace("loud:\n\t@yes | head -c 5000000\n")
@@ -191,7 +245,7 @@ class TestTheMakefile(unittest.TestCase):
 
 	def test_make_is_read_in_the_copy_itself_when_there_is_no_room_for_another(self):
 		workspace = self.workspace()
-		with mock.patch("shutil.copytree", side_effect=OSError("No space left on device")):
+		with mock.patch("shutil.copy2", side_effect=OSError("No space left on device")):
 			self.assertEqual(self.relink(workspace), {"make.cc": "OK", "make.flags": "OK", "make.relink": "OK"})
 
 	def test_a_dry_run_names_the_folders_of_the_copy(self):
@@ -201,6 +255,72 @@ class TestTheMakefile(unittest.TestCase):
 		self.assertEqual(status, 0)
 		self.assertIn(f"echo {workspace.path.resolve()}/libft\n", output)
 		self.assertNotIn("scratch", output)
+
+class TestTheCopy(unittest.TestCase):
+
+	def setUp(self):
+		folder = tempfile.TemporaryDirectory()
+		self.addCleanup(folder.cleanup)
+		self.project = Path(folder.name) / "project"
+		self.project.mkdir()
+		(self.project / "Makefile").write_text("all:\n")
+		made = []
+
+		def mkdtemp(*args, **kwargs):
+			made.append(Path(real(*args, **kwargs)))
+			return str(made[-1])
+
+		real = tempfile.mkdtemp
+		patcher = mock.patch("tempfile.mkdtemp", side_effect=mkdtemp)
+		patcher.start()
+		self.addCleanup(patcher.stop)
+		self.made = made
+
+	def closed(self, path, folder=False):
+		"""A file (or a folder) nobody may read, made as it was when the test ends."""
+		if folder:
+			path.mkdir()
+			(path / "file.c").write_text("")
+		else:
+			path.write_text("")
+		path.chmod(0o000)
+		self.addCleanup(path.chmod, 0o700)
+
+	def test_a_file_that_cannot_be_read_stops_the_copy(self):
+		"""Each one is said, with why; nothing is left in the temporary folder."""
+		os.mkfifo(self.project / "pipe")
+		(self.project / "srcs").mkdir()
+		expected = [("pipe", "a named pipe")]
+		if os.geteuid() != 0:
+			self.closed(self.project / "secret.c")
+			self.closed(self.project / "srcs" / "closed", folder=True)
+			expected += [("secret.c", "Permission denied"), ("srcs/closed", "Permission denied")]
+		with self.assertRaises(checks.CopyError) as raised:
+			checks.Workspace(self.project)
+		self.assertEqual(sorted(raised.exception.files), expected)
+		self.assertEqual([path.exists() for path in self.made], [False])
+
+	def test_what_is_not_copied_may_be_unreadable(self):
+		"""What make builds, .git, and what a link out of the project leads to."""
+		os.mkfifo(self.project / "main.o")
+		(self.project / ".git").mkdir()
+		os.mkfifo(self.project / ".git" / "pipe")
+		outside = self.project.parent / "outside"
+		outside.mkdir()
+		os.mkfifo(outside / "pipe")
+		(self.project / "libft").symlink_to(outside)
+		workspace = checks.Workspace(self.project)
+		self.addCleanup(workspace.cleanup)
+		self.assertEqual(sorted(path.name for path in workspace.path.iterdir()), ["Makefile"])
+
+	def test_the_error_names_the_files_and_says_what_to_do(self):
+		self.assertEqual(checks.copy_error([("secret.c", "Permission denied")]), ("Unreadable file in the project: secret.c",
+			"secret.c: Permission denied\nThe tests cannot run: make these files readable (chmod u+r) or remove them, then run again."))
+		files = [(f"f{number}.c", "Permission denied") for number in range(12)]
+		title, detail = checks.copy_error(files)
+		self.assertEqual(title, "12 unreadable files in the project: f0.c, f1.c, f2.c, …")
+		self.assertEqual(detail.splitlines()[9:], ["f9.c: Permission denied", "…",
+			"The tests cannot run: make these files readable (chmod u+r) or remove them, then run again."])
 
 if __name__ == "__main__":
 	unittest.main()
