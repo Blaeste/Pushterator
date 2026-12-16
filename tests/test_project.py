@@ -307,14 +307,61 @@ class TestCallocInAProgram(ProjectTestCase):
 				project = self.project(f"optimized{number}", libft=libft.replace("FLAGS", "-O2"), build=build)
 				self.assertEqual(self.verdict(project)[0], self.ALLOWED)
 
-	def test_in_a_silent_libft(self):
-		"""Built by make, not $(MAKE), without a word: nothing says that it is compiled with -O."""
+	def test_in_a_silent_libft_built_by_make(self):
+		"""Built by make, not $(MAKE), without a word: make -n -B runs in the libft, and shows its silent commands."""
 		silent = LIBFT_MAKEFILE.replace("FLAGS", "-O2").replace("\tcc", "\t@cc").replace("\tar", "\t@ar")
+		in_a_folder = ("libft.a: obj/ft_calloc.o\n\t@ar rcs libft.a obj/ft_calloc.o\n\nobj/%.o: %.c\n"
+			"\t@mkdir -p $(@D) && cc -Wall -Wextra -Werror -O2 -c $< -o $@\n")
 		for number, (build, libft) in enumerate((("make -C libft", silent), ("@make -sC libft", silent),
 			("make -sC libft", LIBFT_MAKEFILE.replace("FLAGS", "-O2")),
-			("make -C libft", LIBFT_MAKEFILE.replace("FLAGS", "-O2") + "\n.SILENT:\n"))):
+			("make -C libft", LIBFT_MAKEFILE.replace("FLAGS", "-O2") + "\n.SILENT:\n"),
+			("@make --no-print-directory -sC ./libft all", "all: libft.a\n\n" + silent),
+			("make -C libft > /dev/null", LIBFT_MAKEFILE.replace("FLAGS", "-O2")), ("make -C libft", in_a_folder))):
 			with self.subTest(build, libft=libft):
-				self.assertEqual(self.verdict(self.project(f"project{number}", libft=libft, build=build))[0], self.FORBIDDEN)
+				self.assertEqual(self.verdict(self.project(f"project{number}", libft=libft, build=build))[0], self.ALLOWED)
+		project = self.project("plain", libft=silent.replace("-O2", "-O0"), build="@make -sC libft")
+		self.assertEqual(self.verdict(project)[0], self.FORBIDDEN)
+
+	def test_an_echo_is_no_compile_command(self):
+		"""What the build printed is not read: an echo may print a compile command with -O2."""
+		for number, echo in enumerate(("@echo cc -O2 -c $<", "@printf 'cc -O2 -c %s\\n' $<", '@echo "$(CC) -O2 $<"')):
+			with self.subTest(echo):
+				project = self.project(f"project{number}")
+				makefile = project / "Makefile"
+				makefile.write_text(makefile.read_text().replace("%.o: %.c\n", f"%.o: %.c\n\t{echo}\n"))
+				self.assertEqual(self.verdict(project)[0], self.FORBIDDEN)
+				libft = LIBFT_MAKEFILE.replace("FLAGS", "").replace("%.o: %.c\n", f"%.o: %.c\n\t{echo}\n")
+				self.assertEqual(self.verdict(self.project(f"libft{number}", libft=libft))[0], self.FORBIDDEN)
+
+	def test_the_last_o_decides(self):
+		self.assertEqual(self.verdict(self.project("off", "-O2 -O0"))[0], self.FORBIDDEN)
+		self.assertEqual(self.verdict(self.project("on", "-O0 -O2"))[0], self.ALLOWED)
+
+	def test_an_o_only_when_push_swap_is_linked(self):
+		"""A link compiles nothing: its -O2 changes no ft_calloc."""
+		project = self.project("project")
+		makefile = project / "Makefile"
+		makefile.write_text(makefile.read_text().replace("$(CFLAGS) $(OBJS) -o $(NAME)", "$(CFLAGS) -O2 $(OBJS) -o $(NAME)"))
+		self.assertEqual(self.verdict(project)[0], self.FORBIDDEN)
+
+	def test_an_o_only_in_make_bonus(self):
+		"""make -n -B bonus shows how the checker is built, even when its commands are silent."""
+		project = self.project("project")
+		with (project / "Makefile").open("a") as makefile:
+			makefile.write("\nbonus.o: bonus.c\n\t@$(CC) $(CFLAGS) -O2 -c bonus.c -o bonus.o\n")
+		(project / "bonus.c").write_text("#include <stdlib.h>\n\nint\tmain(void)\n{\n\treturn (calloc(2, 2) == NULL);\n}\n")
+		checks = self.verdict(project)[1]
+		self.assertEqual((checks["code.externals"].status, checks["bonus.externals"].status), ("KO", "WARN"))
+
+	def test_nothing_is_written_in_home_by_the_make_n_of_a_libft(self):
+		"""make -n -B in the libft runs the + line of a file already built: HOME leads into the throwaway copy."""
+		home = self.folder / "home"
+		libft = LIBFT_MAKEFILE.replace("FLAGS", "-O0") + "\nlibft.a: stamp\n\nstamp: ft_calloc.c\n\t+mkdir $(HOME)\n"
+		project = self.project("project", libft=libft)
+		(project / "libft" / "stamp").touch()
+		with mock.patch.dict(os.environ, {"HOME": str(home)}):
+			self.assertEqual(self.verdict(project)[0], self.FORBIDDEN)
+		self.assertFalse(home.exists(), "written in HOME")
 
 	def test_the_files_make_includes_stay_as_they_were(self):
 		"""Even with -n, make writes again the .d files a Makefile includes: newer than the .o, they look like a relink."""
@@ -474,9 +521,9 @@ class TestTheSymbolsOfTheSystem(unittest.TestCase):
 		self.workspace = Workspace(project)
 		self.addCleanup(self.workspace.cleanup)
 		(self.workspace.path / "main.o").touch()
-		# What make -n prints, then what make printed when it built.
-		self.make, self.built = "", ""
-		patcher = mock.patch.object(Workspace, "make", side_effect=lambda *args: (0, self.make))
+		# What make -n prints.
+		self.make = ""
+		patcher = mock.patch.object(Workspace, "make", side_effect=lambda *args, **kwargs: (0, self.make))
 		self.calls = patcher.start()
 		self.addCleanup(patcher.stop)
 
@@ -500,7 +547,7 @@ class TestTheSymbolsOfTheSystem(unittest.TestCase):
 		self.workspace.dry_runs.clear()
 		def nm(*args):
 			return None if args[0] == "-D" else names
-		return self.check(project_module._externals, nm, platform, program, "code.externals", self.built)
+		return self.check(project_module._externals, nm, platform, program, "code.externals", ("all",))
 
 	def test_strings_and_a_const_table_are_no_global_on_a_mac(self):
 		for system, (plain, sections) in (("arm64", MAC_CORRECT), ("x86_64", MAC_CORRECT_INTEL)):
@@ -703,18 +750,16 @@ c.o:
 				self.make = line + "\n"
 				self.assertEqual(self.externals_of(["calloc"], "linux").status, "KO")
 
-	def test_what_make_printed_when_it_built_counts_too(self):
-		"""make -n does not show the commands of a libft built by make instead of $(MAKE)."""
-		self.make = "make -C libft\ncc main.o libft/libft.a -o push_swap\n"
-		for flag, status in (("-O2", "WARN"), ("-O0", "KO")):
-			for program in ("push_swap", "checker"):
-				with self.subTest(flag, program=program):
-					self.built = f"make -C libft\ncc {flag} \\\n\t-c ft_calloc.c -o ft_calloc.o\ncc main.o libft/libft.a -o push_swap\n"
-					self.assertEqual(self.externals_of(["calloc"], "linux", program=program).status, status)
+	def test_an_echo_is_no_compile_command(self):
+		"""Only the commands make -n shows count, read as the shell runs them."""
+		for line in ("echo cc -O2 -c main.c", "printf 'cc -O2 -c %s' main.c", "echo -O2 && cc -c main.c", "CFLAGS=-O2 true"):
+			with self.subTest(line):
+				self.make = f"{line}\ncc -c main.c -o main.o\n"
+				self.assertEqual(self.externals_of(["calloc"], "linux").status, "KO")
 
 	def test_make_only_shows_its_commands_for_calloc(self):
 		"""It never builds again, and shows them only once: compile_lines() asks for them too."""
-		self.make = self.built = "make -C libft\n"
+		self.make = "make -C libft\n"
 		self.externals_of(["write", "printf"], "linux")
 		self.calls.assert_not_called()
 		self.externals_of(["calloc"], "linux")
