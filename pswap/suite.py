@@ -274,7 +274,8 @@ def judge_bench_mode(case, run, result):
 		return result("FAIL", "; ".join(problems), ops=len(operations))
 	summary = t("disorder {disorder:.2f}%, {name}, {operations}: all given", disorder=ours, name=found_class.group(0),
 		operations=operations_text(len(operations)))
-	if "--adaptive" in case.args:
+	if not any(f"--{strategy}" in case.args for strategy in STRATEGIES if strategy != "adaptive"):
+		# --adaptive, or no selector: the adaptive strategy is the default of the subject.
 		# The regime of the disorder measured, not the one the numbers were made for.
 		expected = REGIME_CLASS[regime(measured)]
 		said = classify(found_class.group(0))

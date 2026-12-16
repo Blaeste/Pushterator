@@ -264,11 +264,12 @@ class TestTheTotalInBench(unittest.TestCase):
 
 	def test_no_total_of_no_operation(self):
 		"""0 operations: the 0 of 0.00% or of sa: 0 is no total."""
+		# No selector: the adaptive strategy, O(n²) for a disorder of 0.
 		case = Case("bench_mode/sorted", ("--bench", "1", "2", "3", "4"), BENCH_MODE)
-		result = judge(case, Run("", bench_report([1, 2, 3, 4], [], "O(n log n)", total=None), 0))
+		result = judge(case, Run("", bench_report([1, 2, 3, 4], [], "O(n²)", total=None), 0))
 		self.assertEqual(result.status, "FAIL")
 		self.assertIn("the total of 0 operations is missing", result.detail)
-		result = judge(case, Run("", bench_report([1, 2, 3, 4], [], "O(n log n)"), 0))
+		result = judge(case, Run("", bench_report([1, 2, 3, 4], [], "O(n²)"), 0))
 		self.assertEqual(result.status, "PASS")
 
 	def test_a_wrong_total(self):
@@ -311,6 +312,24 @@ class TestTheDisorderMeasured(unittest.TestCase):
 		self.assertEqual(round(disorder(numbers), 4), 0.502)
 		self.assertEqual(bench_run(numbers, "O(n log n)", made_for="medium").status, "PASS")
 		self.assertIn("O(n log n) is expected", bench_run(numbers, "O(n√n)", made_for="medium").detail)
+
+	def test_no_selector_is_the_adaptive_strategy(self):
+		"""--bench alone runs the adaptive strategy, the default: its class is checked as with --adaptive."""
+		numbers = near_half(70)
+		operations = naive_operations(numbers)
+
+		def run(name):
+			return Run("".join(operation + "\n" for operation in operations), bench_report(numbers, operations, name), 0)
+
+		for selector in ((), ("--adaptive",)):
+			case = Case("bench_mode/random_100", (*selector, "--bench", *map(str, numbers)), BENCH_MODE)
+			self.assertEqual(judge(case, run("O(n√n)")).status, "PASS", selector)
+			warned = judge(case, run("O(n log n)"))
+			self.assertEqual(warned.status, "WARN", selector)
+			self.assertIn("O(n√n) is expected for a disorder of 48.79%", warned.detail)
+		# Another selector: its own strategy, not the adaptive one.
+		case = Case("bench_mode/with_a_selector", ("--complex", "--bench", *map(str, numbers)), BENCH_MODE)
+		self.assertEqual(judge(case, run("O(n log n)")).status, "PASS")
 
 	def test_the_numbers_of_a_regime_are_measured_in_it(self):
 		for seed in range(1, 31):
