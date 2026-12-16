@@ -322,5 +322,168 @@ class TestTheCopy(unittest.TestCase):
 		self.assertEqual(detail.splitlines()[9:], ["f9.c: Permission denied", "…",
 			"The tests cannot run: make these files readable (chmod u+r) or remove them, then run again."])
 
+class TestTheShellCommands(unittest.TestCase):
+	"""What make -n prints, read as the shell runs it: (the folder of each command, its words)."""
+
+	def test_each_command_of_a_line(self):
+		self.assertEqual(checks.shell_commands("mkdir -p obj && cc -O2 -c a.c -o obj/a.o; echo ok | tee log || true\n"),
+			[(".", ["mkdir", "-p", "obj"]), (".", ["cc", "-O2", "-c", "a.c", "-o", "obj/a.o"]), (".", ["echo", "ok"]),
+			(".", ["tee", "log"]), (".", ["true"])])
+
+	def test_a_line_cut_by_a_backslash_its_comment_and_its_redirections(self):
+		self.assertEqual(checks.shell_commands("cc -Wall \\\n\t-O2 -c a#b.c 2>&1 >/dev/null # -O3 here\n# cc -O3 -c a.c\n"),
+			[(".", ["cc", "-Wall", "-O2", "-c", "a#b.c"])])
+
+	def test_cd_and_parentheses(self):
+		self.assertEqual(checks.shell_commands("cd libft && make && cd ..; (cd mlx; make all) ; make -C x\n"
+			"{ cd ./a/../b && make; }; make\n"),
+			[("libft", ["make"]), ("mlx", ["make", "all"]), (".", ["make", "-C", "x"]), ("b", ["make"]), ("b", ["make"])])
+
+	def test_if_while_and_for(self):
+		self.assertEqual(checks.shell_commands("if cc -O2 -c a.c; then echo ok; else exit 1; fi\n"),
+			[(".", ["cc", "-O2", "-c", "a.c"]), (".", ["echo", "ok"]), (".", ["exit", "1"])])
+		self.assertEqual(checks.shell_commands("for d in libft mlx; do make -C $d; done; ! true\n"),
+			[(".", ["make", "-C", "libft"]), (".", ["make", "-C", "mlx"]), (".", ["true"])])
+		self.assertEqual(checks.shell_commands('for d in a b; do (cd "${d}" && make); done\n'),
+			[("a", ["make"]), ("b", ["make"])])
+
+	def test_operators_written_together(self):
+		self.assertEqual(checks.shell_commands("(cd a&&make);(cd b||make)|cat>log&&cc -c x.c>/dev/null 2>&1\n"),
+			[("a", ["make"]), ("b", ["make"]), (".", ["cat"]), (".", ["cc", "-c", "x.c"])])
+
+	def test_what_only_the_shell_knows(self):
+		self.assertEqual(checks.shell_commands("cd $(dirname x) && make; cd - && make; cd && make\n"),
+			[(None, ["make"]), (None, ["make"]), (None, ["make"])])
+		(folder, words), = checks.shell_commands("make -C $(dirname x) all\n")
+		self.assertEqual((folder, words[:3]), (".", ["make", "-C", "$"]))
+		self.assertEqual(checks.shell_commands("echo 'a quote left open\n"), [])
+
+class TestTheOptimizedCompile(unittest.TestCase):
+	"""A command that compiles C (-c, or a .c file) with a compiler as its command word; its last -O decides."""
+
+	def test_compiled_with_o(self):
+		for words in (["cc", "-O2", "-c", "a.c"], ["cc", "-O0", "-O3", "-c", "a.c"], ["gcc-12", "-O", "a.c", "-o", "a"],
+			["/usr/bin/clang", "-c", "a.c", "-Os"], ["x86_64-linux-gnu-gcc", "-Ofast", "-c", "a.c"],
+			["CCACHE=1", "env", "-u", "X", "CC=cc", "ccache", "cc", "-Oz", "-c", "a.c"], ["time", "-p", "cc", "-Og", "-c", "a.c"]):
+			with self.subTest(words):
+				self.assertTrue(checks.compiles_with_o(words))
+
+	def test_not_compiled_with_o(self):
+		for words in (["cc", "-c", "a.c"], ["cc", "-O2", "-O0", "-c", "a.c"], ["cc", "-O2", "a.o", "-o", "a"],
+			["echo", "cc", "-O2", "-c", "a.c"], ["printf", "cc -O2 -c a.c"], ["CFLAGS=-O2", "make"],
+			["cc", "-DLEVEL=-O2", "-Wl,-O1", "-c", "a.c"], ["cc", "-O2", "-MM", "a.c"], ["ar", "-O2", "rcs", "a.c"],
+			["c++", "-O2", "-c", "a.c"], ["cc-wrapper.sh", "-O2", "-c", "a.c"]):
+			with self.subTest(words):
+				self.assertFalse(checks.compiles_with_o(words))
+
+class TestWhatMakeCompilesWith(unittest.TestCase):
+	"""optimized(): read in make -n only, then in each folder a plain make enters; nothing is built, nothing written."""
+
+	def setUp(self):
+		folder = tempfile.TemporaryDirectory()
+		self.addCleanup(folder.cleanup)
+		self.folder = Path(folder.name)
+		self.project = self.folder / "project"
+		self.project.mkdir()
+
+	def optimized(self, makefile, files=None, goals=("all",)):
+		"""optimized() on a project with this Makefile and these other files, and the arguments of each make -n."""
+		(self.project / "Makefile").write_text(makefile)
+		for name, text in (files or {}).items():
+			(self.project / name).parent.mkdir(parents=True, exist_ok=True)
+			(self.project / name).write_text(text)
+		workspace = checks.Workspace(self.project)
+		self.addCleanup(workspace.cleanup)
+		return checks.optimized(workspace, *goals), list(workspace.dry_runs)
+
+	def another(self):
+		"""A new project folder, for the next case."""
+		self.project = self.folder / f"case{len(list(self.folder.iterdir()))}"
+		self.project.mkdir()
+
+	def test_the_compile_commands_of_the_project(self):
+		for recipe, expected in (("@cc -Wall -O2 -c main.c -o main.o", True), ("cc -O2 -O0 -c main.c", False),
+			("@echo cc -O2 -c main.c\n\tcc -c main.c", False), ("@printf 'cc -O2 -c %s\\n' main.c; cc -c main.c", False),
+			("cc -c main.c && echo -O2", False), ("cc -O2 main.o -o program", False), ("cc -c main.c # -O2", False)):
+			with self.subTest(recipe):
+				self.another()
+				self.assertEqual(self.optimized(f"all:\n\t{recipe}\n"), (expected, [("all",)]))
+
+	def test_a_folder_a_plain_make_enters(self):
+		"""make -n does not show what a make that is not $(MAKE) would run: make -n -B runs there too."""
+		library = "CFLAGS = -Wall FLAGS\nall: libft.a\nlibft.a: ft.o\n\t@ar rcs $@ $^\n%.o: %.c\n\t@cc $(CFLAGS) -c $< -o $@\n"
+		for command, folder, extra in (("make -C libft", "libft", ()), ("@make -s -C libft > /dev/null 2>&1", "libft", ()),
+			("make --no-print-directory -sC ./libft all", "libft", ("all",)), ("make --directory=libft", "libft", ()),
+			("cd libft && make && cd ..", "libft", ()), ("for d in libft; do make -C $$d; done", "libft", ()),
+			('(cd "my libft"; make -s)', "my libft", ()), ("cd libs && make -C ft", "libs/ft", ())):
+			for flags, expected in (("-O2", True), ("-O0", False)):
+				with self.subTest(command, flags=flags):
+					self.another()
+					files = {f"{folder}/Makefile": library.replace("FLAGS", flags), f"{folder}/ft.c": ""}
+					self.assertEqual(self.optimized(f"all:\n\t{command}\n", files), (expected, [("all",), ("-C", folder, *extra)]))
+
+	def test_the_goals_variables_and_makefile_of_the_call(self):
+		library = "CFLAGS = -Wall\nlibft.a:\n\tcc $(CFLAGS) -c ft.c\nfast: CFLAGS += -O2\nfast: libft.a\n"
+		for command, files, args in (("make -C libft fast", {"libft/Makefile": library}, ("fast",)),
+			('make -C libft CFLAGS="-Wall -O3"', {"libft/Makefile": library}, ("CFLAGS=-Wall -O3",)),
+			("make -C libft -f Makefile.lib", {"libft/Makefile.lib": library.replace("-Wall\n", "-Wall -O2\n")},
+				("-f", "Makefile.lib"))):
+			with self.subTest(command):
+				self.another()
+				self.assertEqual(self.optimized(f"all:\n\t{command}\n", files), (True, [("all",), ("-C", "libft", *args)]))
+
+	def test_folders_in_folders(self):
+		files = {"libs/Makefile": "all:\n\t@make -s -C ft\n", "libs/ft/Makefile": "all:\n\t@cc -O2 -c ft.c\n"}
+		self.assertEqual(self.optimized("all:\n\tmake -C libs\n", files), (True, [("all",), ("-C", "libs"), ("-C", "libs/ft")]))
+		files["libs/Makefile"] = "all:\n\tmake -C ft\n"
+		self.another()
+		self.assertEqual(self.optimized("all:\n\tcd libs && $(MAKE)\n", files), (True, [("all",), ("-C", "libs/ft")]))
+
+	def test_a_folder_make_n_entered_is_not_read_again(self):
+		files = {"libft/Makefile": "all:\n\t@cc -O0 -c ft.c\n"}
+		self.assertEqual(self.optimized("all:\n\t$(MAKE) -C libft\n\tmake -C libft\n\tmake all\n", files), (False, [("all",)]))
+
+	def test_the_bonus(self):
+		makefile = "all:\n\tcc -c main.c\nbonus:\n\t@cc -O2 -c bonus.c\n"
+		self.assertEqual(self.optimized(makefile), (False, [("all",)]))
+		self.another()
+		self.assertEqual(self.optimized(makefile, goals=("all", "bonus")), (True, [("all",), ("bonus",)]))
+
+	def test_nothing_runs_where_only_the_shell_knows_the_folder(self):
+		files = {"libft/Makefile": "all:\n\tcc -O2 -c ft.c\n", "build.sh": "make -C libft\n"}
+		for command in ("make -C $$(dirname libft/Makefile)", "cd `echo libft` && make", "sh build.sh",
+			"cd $$HOME && make", "make -C libft/$(EMPTY)$$X"):
+			with self.subTest(command):
+				self.another()
+				self.assertEqual(self.optimized(f"all:\n\t{command}\n", files), (False, [("all",)]))
+
+	def test_never_a_folder_out_of_the_copy(self):
+		outside = self.folder / "outside"
+		outside.mkdir()
+		(outside / "Makefile").write_text(f"X := $(shell touch {outside}/ran)\nall:\n\tcc -O2 -c a.c\n")
+		(self.project / "inside").mkdir()
+		(self.project / "inside" / "Makefile").write_text("all:\n\tcc -O2 -c a.c\n")
+		(self.project / "link").symlink_to("inside")
+		for command in (f"make -C {outside}", "make -C ../outside", "cd .. && make -C outside", "make -C missing"):
+			with self.subTest(command):
+				self.assertEqual(self.optimized(f"all:\n\t{command}\n"), (False, [("all",)]))
+		self.assertEqual(sorted(path.name for path in outside.iterdir()), ["Makefile"])
+		self.assertEqual(self.optimized("all:\n\tmake -C link\n"), (True, [("all",), ("-C", "inside")]))
+
+	def test_make_n_writes_neither_in_home_nor_in_tmpdir(self):
+		"""make -n runs $(shell) and the lines with a + (or $(MAKE)) of what it takes for out of date (-B)."""
+		home, temporary = self.folder / "home", self.folder / "tmp"
+		writes = "X := $(shell touch $(HOME)/shell $$TMPDIR/shell)\nall:\n\t+touch ~/plus $(HOME)/plus $$TMPDIR/plus\n"
+		files = {"libft/Makefile": writes + "\tcc -c ft.c\n"}
+		with mock.patch.dict(os.environ, {"HOME": str(home), "TMPDIR": str(temporary)}):
+			self.assertEqual(self.optimized(writes + "\tmake -C libft\n", files), (False, [("all",), ("-C", "libft")]))
+		self.assertEqual([path.exists() for path in (home, temporary)], [False, False])
+
+	def test_it_stops_after_a_few_folders(self):
+		files = {f"lib{number}/Makefile": "all:\n\tcc -c a.c\n" for number in range(12)}
+		makefile = "all:\n" + "".join(f"\tmake -C lib{number}\n" for number in range(12))
+		optimized, runs = self.optimized(makefile, files)
+		self.assertEqual((optimized, len(runs)), (False, 1 + checks.MAX_FOLDERS))
+
 if __name__ == "__main__":
 	unittest.main()

@@ -15,7 +15,9 @@ checked) are not counted.
 
 import copy
 import os
+import posixpath
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -228,15 +230,19 @@ class Workspace:
 		"""(exit code, the commands) of make -n -B with these arguments: what make would run to build all again.
 
 		In a scratch copy: even with -n, make runs the commands of the files a
-		Makefile includes (the .d), of $(shell) and of the lines with a +. The
-		answer names the folders of this copy, as if make had run here, and is
-		kept, for the checks that ask the same thing. When there can be no
-		scratch copy, make runs here.
+		Makefile includes (the .d), of $(shell) and of the lines with a + (or
+		$(MAKE)), of a target already built too (-B). HOME and TMPDIR lead into
+		the scratch copy, where they write. The answer names the folders of
+		this copy, as if make had run here, and is kept, for the checks that
+		ask the same thing. When there can be no scratch copy, make runs here.
 		"""
 		if args not in self.dry_runs:
 			try:
 				with self.scratch() as scratch:
-					status, output = scratch.make("-n", "-B", *args)
+					home, temporary = scratch.root / "home", scratch.root / "tmp"
+					home.mkdir()
+					temporary.mkdir()
+					status, output = scratch.make("-n", "-B", *args, environ={"HOME": str(home), "TMPDIR": str(temporary)})
 					# make says the real folder, when the temporary one is behind a link (on a Mac).
 					output = output.replace(str(scratch.path.resolve()), str(self.path.resolve()))
 					self.dry_runs[args] = status, output.replace(str(scratch.path), str(self.path))
@@ -244,10 +250,10 @@ class Workspace:
 				self.dry_runs[args] = self.make("-n", "-B", *args)
 		return self.dry_runs[args]
 
-	def make(self, *args, timeout=300):
+	def make(self, *args, timeout=300, environ=None):
 		"""Run make in the copy; return (exit code, what it printed: its output, then its errors). Its messages in
-		English. Past what a run of the suites may print (run.MAX_OUTPUT), it is stopped."""
-		env = dict(os.environ, LC_ALL="C", LANG="C", MAKEFLAGS="")
+		English; `environ`: more variables. Past what a run of the suites may print (run.MAX_OUTPUT), it is stopped."""
+		env = dict(os.environ, LC_ALL="C", LANG="C", MAKEFLAGS="", **(environ or {}))
 		done = run_program("make", ["-C", str(self.path), *args], timeout=timeout, text=True, env=env)
 		if done.failed is not None:
 			return 127, t("make cannot run: {error}", error=done.failed)
@@ -355,6 +361,246 @@ def clean(workspace, result, group, target):
 		"" if rebuilt else tail(output))
 	if not rebuilt:
 		workspace.make()
+
+# What make -n shows, read as the shell runs it (shell_commands): what ends a command, and the words that open or
+# close a block, skipped at the start of a command.
+SEPARATORS = {";", "&&", "||", "|", "&", "|&", ";;"}
+KEYWORDS = {"if", "then", "else", "elif", "fi", "while", "until", "do", "done", "!", "{", "}"}
+# A redirection: >, >>, 2>&1 (read as 2, >&, 1), &>, <.
+REDIRECTION = re.compile(r"[<>&]*[<>][<>&|]*")
+# The operators of the shell, that shlex gives together when nothing is between them: ");" is ")" then ";".
+OPERATORS = re.compile(r"&&|\|\||;;|\|&|>>|>&|&>|<<|>\||<&|[;|&()<>]")
+# A variable set for a command (CC=cc make), and the programs that run the command that follows them.
+ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+WRAPPERS = {"env", "time", "command", "exec", "nice", "nohup", "ccache"}
+# A compiler of C: cc, gcc, clang, with a version (gcc-12) or a target (x86_64-linux-gnu-gcc).
+C_COMPILER = re.compile(r"(?:[\w.+-]+-)?(?:cc|gcc|clang)(?:-\d+(?:\.\d+)*)?")
+# A level of optimization: -O, -O0 to -O3, -Os, -Og, -Oz, -Ofast.
+LEVEL = re.compile(r"-O(?:\d+|s|g|z|fast)?")
+# make -w (and -C) says where it goes, for its commands and those of each $(MAKE) it runs.
+ENTERING = re.compile(r"^\S*make(?:\[\d+\])?: (Entering|Leaving) directory [`'](.*)'$")
+# The most folders read with make -n after the project, one for each plain make found.
+MAX_FOLDERS = 8
+
+def _uncommented(line):
+	"""The shell line without its comment: from a # that starts a word, out of quotes."""
+	quote, escaped = None, False
+	for index, char in enumerate(line):
+		if escaped:
+			escaped = False
+		elif char == "\\" and quote != "'":
+			escaped = True
+		elif quote:
+			quote = None if char == quote else quote
+		elif char in "'\"":
+			quote = char
+		elif char == "#" and (index == 0 or line[index - 1] in " \t;&|()"):
+			return line[:index]
+	return line
+
+def shell_commands(text):
+	"""Each simple command of the shell lines `text` (what make -n prints): [(folder, words)].
+
+	`folder` is where the command runs, from where its line starts ("."), after the cd before it and in its
+	parentheses; None when only the shell knows it (cd $(...), cd -). The words are those of the shell, without
+	quotes, redirections and the words that open a block (if, then, do...). A for loop gives its body once for each
+	of its words. A line the shell could not read (a quote left open) gives nothing.
+	"""
+	found = []
+	for line in text.replace("\\\n", " ").splitlines():
+		lexer = shlex.shlex(_uncommented(line).lstrip(" \t@+-"), posix=True, punctuation_chars=True)
+		lexer.whitespace_split, lexer.commenters = True, ""
+		try:
+			tokens = [part for token in lexer for part in (OPERATORS.findall(token)
+				if not token.strip("();<>|&") else [token])]
+		except ValueError:
+			continue
+		_commands(tokens, ".", found)
+	return found
+
+def _commands(tokens, folder, found):
+	"""Add the simple commands of `tokens` (a shell line, read by shlex) to `found`, from `folder`."""
+	words, saved, depth, index = [], [], 0, 0
+
+	def end():
+		nonlocal folder
+		if words:
+			folder = _command(words, folder, found)
+			words.clear()
+
+	while index < len(tokens):
+		token = tokens[index]
+		index += 1
+		if depth:
+			# Inside $( ): words of the command, that only the shell can read.
+			depth += (token == "(") - (token == ")")
+			words.append(token)
+		elif token == "(" and words:
+			depth = 1
+			words.append(token)
+		elif token == "(":
+			saved.append(folder)
+		elif token == ")":
+			end()
+			folder = saved.pop() if saved else folder
+		elif token in SEPARATORS:
+			end()
+		elif REDIRECTION.fullmatch(token):
+			if words and words[-1].isdigit():
+				words.pop()
+			index += 1
+		elif token == "for" and not words:
+			index = _loop(tokens, index, folder, found)
+		elif token not in KEYWORDS or words:
+			words.append(token)
+	end()
+
+def _loop(tokens, index, folder, found):
+	"""for NAME in WORDS; do BODY; done, from tokens[index] (NAME): its body for each word; where it ends."""
+	if index + 1 >= len(tokens) or tokens[index + 1] != "in":
+		return index
+	name, start = tokens[index], index + 2
+	end = start
+	while end < len(tokens) and tokens[end] not in SEPARATORS:
+		end += 1
+	if end + 1 >= len(tokens) or tokens[end + 1] != "do":
+		return index
+	body, depth, close = [], 1, end + 2
+	while close < len(tokens):
+		depth += (tokens[close] == "do") - (tokens[close] == "done")
+		if depth == 0:
+			break
+		body.append(tokens[close])
+		close += 1
+	variable = re.compile(r"\$(?:\{" + re.escape(name) + r"\}|" + re.escape(name) + r"(?!\w))")
+	for value in tokens[start:end]:
+		_commands([variable.sub(lambda match: value, token) for token in body], folder, found)
+	return close + 1
+
+def _command(words, folder, found):
+	"""Add the simple command `words` run from `folder` to `found`; return where the next one runs (after a cd)."""
+	words = list(words)
+	while words and ASSIGNMENT.match(words[0]):
+		words.pop(0)
+	if not words:
+		return folder
+	if words[0] != "cd":
+		found.append((folder, words))
+		return folder
+	targets = [word for word in words[1:] if not word.startswith("-") or word == "-"]
+	if folder is None or not targets or targets[0] == "-" or any(char in targets[0] for char in "$`"):
+		return None
+	return posixpath.normpath(posixpath.join(folder, targets[0]))
+
+def _unwrapped(words):
+	"""The words of the command itself: without the variables set for it and the programs that run it (env, time...)."""
+	index = 0
+	while index < len(words):
+		if ASSIGNMENT.match(words[index]):
+			index += 1
+		elif posixpath.basename(words[index]) in WRAPPERS:
+			index += 1
+			while index < len(words) and words[index].startswith("-"):
+				index += 2 if words[index] in ("-u", "-n") else 1
+		else:
+			break
+	return words[index:]
+
+def compiles_with_o(words):
+	"""Whether the command `words` compiles C with -O: a compiler as its command word (after VAR=..., env, time...),
+	-c or a .c file (a link, or -M and -E, compile nothing), and its last -O is not -O0."""
+	words = _unwrapped(words)
+	if not words or not C_COMPILER.fullmatch(posixpath.basename(words[0])):
+		return False
+	options = words[1:]
+	if not ("-c" in options or any(word.endswith(".c") for word in options)) or {"-E", "-M", "-MM"} & set(options):
+		return False
+	levels = [word for word in options if LEVEL.fullmatch(word)]
+	return bool(levels) and not (levels[-1][2:].isdigit() and int(levels[-1][2:]) == 0)
+
+def _make_call(words):
+	"""(folders of its -C, what it is given: goals, VAR=value, -f) when `words` runs make, else None."""
+	words = _unwrapped(words)
+	if not words or posixpath.basename(words[0]) not in ("make", "gmake"):
+		return None
+	folders, given, index = [], [], 1
+	while index < len(words):
+		word = words[index]
+		index += 1
+		if word == "--":
+			given += words[index:]
+			break
+		if word.startswith("--"):
+			name, equal, value = word.partition("=")
+			if not equal and name in ("--directory", "--file", "--makefile", "--include-dir", "--old-file", "--assume-old",
+					"--new-file", "--assume-new", "--what-if", "--eval") and index < len(words):
+				value, index = words[index], index + 1
+			if name == "--directory":
+				folders.append(value)
+			elif name in ("--file", "--makefile"):
+				given += ["-f", value]
+		elif word.startswith("-") and len(word) > 1:
+			for position, letter in enumerate(word[1:], 1):
+				if letter in "CfIoW":
+					value = word[position + 1:]
+					if not value and index < len(words):
+						value, index = words[index], index + 1
+					if letter == "C":
+						folders.append(value)
+					elif letter == "f":
+						given += ["-f", value]
+					break
+				if letter in "jl":
+					if position + 1 == len(word) and index < len(words) and words[index].isdigit():
+						index += 1
+					break
+		else:
+			given.append(word)
+	return folders, given
+
+def optimized(workspace, *goals):
+	"""Whether make compiles C with -O for these goals: read in the commands make -n shows (Workspace.dry_run), never
+	in what the build printed (an echo may print "cc -O2"). Nothing is built again.
+
+	make -n does not show what a make that is not $(MAKE) would run (make -C libft, cd libft && make): make -n -B
+	runs in each folder such a make enters, with its goals, VAR=value and -f, then in those it finds there
+	(MAX_FOLDERS at most). Never in a folder out of the copy, nor in one that only the shell knows ($(dirname ...),
+	a script): then the -O there is not seen. Each folder costs a make -n: ask only when it matters (calloc found).
+	"""
+	root = os.path.realpath(workspace.path)
+	todo, asked, entered = [(goal,) for goal in goals], set(), {root}
+	while todo:
+		args = todo.pop(0)
+		asked.add(args)
+		_, output = workspace.dry_run(*args)
+		where = [os.path.join(root, args[1]) if args[0] == "-C" else root]
+		calls = []
+		for line in output.replace("\\\n", " ").splitlines():
+			moved = ENTERING.match(line)
+			if moved and moved[1] == "Entering":
+				where.append(os.path.realpath(moved[2]))
+				entered.add(where[-1])
+				continue
+			if moved:
+				if len(where) > 1:
+					where.pop()
+				continue
+			for folder, words in shell_commands(line):
+				if compiles_with_o(words):
+					return True
+				call = _make_call(words)
+				if call is not None and folder is not None:
+					calls.append((where[-1], folder, *call))
+		for base, folder, folders, given in calls:
+			if any(char in part for part in (folder, *folders) for char in "$`"):
+				continue
+			target = os.path.realpath(os.path.join(base, folder, *folders))
+			if target in entered or not target.startswith(root + os.sep) or not os.path.isdir(target):
+				continue
+			job = ("-C", os.path.relpath(target, root), *given)
+			if job not in asked and job not in todo and len(asked) + len(todo) < 1 + MAX_FOLDERS:
+				todo.append(job)
+	return False
 
 # A compiler may turn a loop into one of these: a warning, not an error.
 BUILTINS = {"memset", "memcpy", "memmove", "memcmp", "strlen", "bzero"}
