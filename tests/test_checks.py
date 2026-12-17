@@ -340,6 +340,53 @@ class TestTheCopy(unittest.TestCase):
 		self.assertEqual(detail.splitlines()[9:], ["f9.c: Permission denied", "…",
 			"The tests cannot run: make these files readable (chmod u+r) or remove them, then run again."])
 
+class TestThePwdOfMake(unittest.TestCase):
+	"""make takes PWD from the environment as $(PWD), and -C does not change it: each make of the tester has the
+	folder of the copy where the student would stand, never the folder the tester was started from."""
+
+	MAKEFILE = ("OBJ_DIR = $(PWD)/obj\nX := $(shell touch $(PWD)/touched)\nall: $(OBJ_DIR)/a.o\n"
+		"$(OBJ_DIR)/a.o: a.c\n\t@mkdir -p $(OBJ_DIR)\n\tcc -c a.c -o $@\n")
+
+	def setUp(self):
+		folder = tempfile.TemporaryDirectory()
+		self.addCleanup(folder.cleanup)
+		self.project = Path(folder.name) / "project"
+		self.project.mkdir()
+		(self.project / "Makefile").write_text(self.MAKEFILE)
+		(self.project / "a.c").write_text("int\ta(void)\n{\n\treturn (0);\n}\n")
+		# Started from the student's project: the usual case.
+		patcher = mock.patch.dict(os.environ, {"PWD": str(self.project)})
+		patcher.start()
+		self.addCleanup(patcher.stop)
+
+	def workspace(self):
+		workspace = checks.Workspace(self.project)
+		self.addCleanup(workspace.cleanup)
+		return workspace
+
+	def files(self, folder):
+		return sorted(str(path.relative_to(folder)) for path in folder.rglob("*"))
+
+	def test_the_build_and_make_n_stay_in_the_copy(self):
+		workspace = self.workspace()
+		status, output = workspace.make()
+		self.assertEqual(status, 0, output)
+		self.assertEqual(self.files(workspace.path), ["Makefile", "a.c", "obj", "obj/a.o", "touched"])
+		_, output = workspace.dry_run("all")
+		self.assertIn(f"cc -c a.c -o {workspace.path}/obj/a.o", output)
+		self.assertEqual(self.files(self.project), ["Makefile", "a.c"])
+
+	def test_where_the_shell_of_a_plain_make_stands(self):
+		"""make -C libft: PWD is the root of the copy, as for a real make -C; cd libft && make: libft."""
+		(self.project / "libft").mkdir()
+		(self.project / "libft" / "Makefile").write_text("X := $(shell touch $(PWD)/touched)\nall:\n\t@echo pwd=$(PWD)\n")
+		(self.project / "Makefile").write_text("all:\n\tmake -C libft\n\tcd libft && make\n")
+		workspace = self.workspace()
+		self.assertFalse(checks.optimized(workspace, "all"))
+		self.assertEqual([workspace.dry_runs[run][1].count(f"pwd={folder}\n") for run, folder in (
+			(("-C", "libft"), workspace.path), ((("-C", "libft"), (), "libft"), workspace.path / "libft"))], [1, 1])
+		self.assertEqual(self.files(self.project), ["Makefile", "a.c", "libft", "libft/Makefile"])
+
 class TestTheShellCommands(unittest.TestCase):
 	"""What make -n prints, read as the shell runs it: (the folder of each command, its words)."""
 
@@ -434,15 +481,18 @@ class TestWhatMakeCompilesWith(unittest.TestCase):
 	def test_a_folder_a_plain_make_enters(self):
 		"""make -n does not show what a make that is not $(MAKE) would run: make -n -B runs there too."""
 		library = "CFLAGS = -Wall FLAGS\nall: libft.a\nlibft.a: ft.o\n\t@ar rcs $@ $^\n%.o: %.c\n\t@cc $(CFLAGS) -c $< -o $@\n"
-		for command, folder, extra in (("make -C libft", "libft", ()), ("@make -s -C libft > /dev/null 2>&1", "libft", ()),
-			("make --no-print-directory -sC ./libft all", "libft", ("all",)), ("make --directory=libft", "libft", ()),
-			("cd libft && make && cd ..", "libft", ()), ("for d in libft; do make -C $$d; done", "libft", ()),
-			('(cd "my libft"; make -s)', "my libft", ()), ("cd libs && make -C ft", "libs/ft", ())):
+		for command, folder, extra, standing in (("make -C libft", "libft", (), "."),
+			("@make -s -C libft > /dev/null 2>&1", "libft", (), "."), ("make --no-print-directory -sC ./libft all", "libft", ("all",), "."),
+			("make --directory=libft", "libft", (), "."), ("cd libft && make && cd ..", "libft", (), "libft"),
+			("for d in libft; do make -C $$d; done", "libft", (), "."), ('(cd "my libft"; make -s)', "my libft", (), "my libft"),
+			("cd libs && make -C ft", "libs/ft", (), "libs")):
 			for flags, expected in (("-O2", True), ("-O0", False)):
 				with self.subTest(command, flags=flags):
 					self.another()
 					files = {f"{folder}/Makefile": library.replace("FLAGS", flags), f"{folder}/ft.c": ""}
-					self.assertEqual(self.optimized(f"all:\n\t{command}\n", files), (expected, [("all",), ("-C", folder, *extra)]))
+					# Where its shell stands (PWD) is in the arguments of the make -n when it is not the root.
+					run = ("-C", folder, *extra) if standing == "." else (("-C", folder, *extra), (), standing)
+					self.assertEqual(self.optimized(f"all:\n\t{command}\n", files), (expected, [("all",), run]))
 
 	def test_the_goals_variables_and_makefile_of_the_call(self):
 		library = "CFLAGS = -Wall\nlibft.a:\n\tcc $(CFLAGS) -c ft.c\nfast: CFLAGS += -O2\nfast: libft.a\n"
@@ -456,10 +506,11 @@ class TestWhatMakeCompilesWith(unittest.TestCase):
 
 	def test_folders_in_folders(self):
 		files = {"libs/Makefile": "all:\n\t@make -s -C ft\n", "libs/ft/Makefile": "all:\n\t@cc -O2 -c ft.c\n"}
-		self.assertEqual(self.optimized("all:\n\tmake -C libs\n", files), (True, [("all",), ("-C", "libs"), ("-C", "libs/ft")]))
+		self.assertEqual(self.optimized("all:\n\tmake -C libs\n", files),
+			(True, [("all",), ("-C", "libs"), (("-C", "libs/ft"), (), "libs")]))
 		files["libs/Makefile"] = "all:\n\tmake -C ft\n"
 		self.another()
-		self.assertEqual(self.optimized("all:\n\tcd libs && $(MAKE)\n", files), (True, [("all",), ("-C", "libs/ft")]))
+		self.assertEqual(self.optimized("all:\n\tcd libs && $(MAKE)\n", files), (True, [("all",), (("-C", "libs/ft"), (), "libs")]))
 
 	def test_the_variables_set_before_a_plain_make(self):
 		"""CFLAGS=-O2 make -C libft: its make -n -B has them in its environment, as the shell gives them, and so do the
@@ -471,10 +522,10 @@ class TestWhatMakeCompilesWith(unittest.TestCase):
 			("CFLAGS=-O0 make -C libft", "-O0", False)):
 			with self.subTest(command):
 				self.another()
-				runs = [("all",), (("-C", "libft"), (("CFLAGS", value),))]
+				runs = [("all",), (("-C", "libft"), (("CFLAGS", value),), "libft" if command.startswith("cd") else ".")]
 				self.assertEqual(self.optimized(f"all:\n\t{command}\n", {"libft/Makefile": library}), (expected, runs))
 		self.another()
-		runs = [("all",), (("-C", "libft"), (("CFLAGS", "-O2"),))]
+		runs = [("all",), (("-C", "libft"), (("CFLAGS", "-O2"),), ".")]
 		self.assertEqual(self.optimized("all:\n\tCFLAGS=-O2 make -C libft\n", {"libft/Makefile": library.replace("?=", "=")}),
 			(False, runs))
 		self.another()
@@ -482,10 +533,10 @@ class TestWhatMakeCompilesWith(unittest.TestCase):
 		variables = (("CFLAGS", "-O2"), ("X", "1"))
 		# The plain make in libs does not get them: only make knows what libs exports (the KO T33 accepts).
 		self.assertEqual(self.optimized("all:\n\tX=1 CFLAGS=-O2 make -C libs\n", files),
-			(False, [("all",), (("-C", "libs"), variables), ("-C", "libs/ft")]))
+			(False, [("all",), (("-C", "libs"), variables, "."), (("-C", "libs/ft"), (), "libs")]))
 		self.another()
 		makefile = "CFLAGS ?= -Wall\nall:\n\tCFLAGS=-O2 make prog\nprog:\n\t@cc $(CFLAGS) -c main.c\n"
-		self.assertEqual(self.optimized(makefile), (True, [("all",), (("prog",), (("CFLAGS", "-O2"),))]))
+		self.assertEqual(self.optimized(makefile), (True, [("all",), (("prog",), (("CFLAGS", "-O2"),), ".")]))
 
 	def test_the_makefile_between_decides_what_a_plain_make_gets(self):
 		"""CFLAGS=-O2 make -C libft, then a plain make -C sub in libft: sub gets what libft exports, its own CFLAGS or
@@ -497,18 +548,18 @@ class TestWhatMakeCompilesWith(unittest.TestCase):
 					self.another()
 					files = {"libft/Makefile": libft + "all:\n\tmake -C sub\n", "libft/sub/Makefile": text}
 					self.assertEqual(self.optimized("all:\n\tCFLAGS=-O2 make -C libft\n", files),
-						(False, [("all",), (("-C", "libft"), (("CFLAGS", "-O2"),)), ("-C", "libft/sub")]))
+						(False, [("all",), (("-C", "libft"), (("CFLAGS", "-O2"),), "."), (("-C", "libft/sub"), (), "libft")]))
 
 	def test_the_options_that_change_what_make_reads(self):
 		"""-e (the environment over the Makefile), --eval, -I: kept in what the plain make is given."""
 		library = {"libft/Makefile": "CFLAGS = -O2\n-include flags.mk\nall:\n\t@cc $(CFLAGS) -c ft.c\n",
 			"libft/inc/flags.mk": "CFLAGS = -O0\n"}
 		low = (("CFLAGS", "-O0"),)
-		for command, job, expected in (("CFLAGS=-O0 make -e -C libft", (("-C", "libft", "-e"), low), False),
-			("CFLAGS=-O0 make --environment-overrides -C libft", (("-C", "libft", "-e"), low), False),
-			("CFLAGS=-O0 make -se -C libft", (("-C", "libft", "-e"), low), False),
-			("CFLAGS=-O0 make -C libft", (("-C", "libft"), low), True),
-			("CFLAGS=-O3 make -e -C libft", (("-C", "libft", "-e"), (("CFLAGS", "-O3"),)), True),
+		for command, job, expected in (("CFLAGS=-O0 make -e -C libft", (("-C", "libft", "-e"), low, "."), False),
+			("CFLAGS=-O0 make --environment-overrides -C libft", (("-C", "libft", "-e"), low, "."), False),
+			("CFLAGS=-O0 make -se -C libft", (("-C", "libft", "-e"), low, "."), False),
+			("CFLAGS=-O0 make -C libft", (("-C", "libft"), low, "."), True),
+			("CFLAGS=-O3 make -e -C libft", (("-C", "libft", "-e"), (("CFLAGS", "-O3"),), "."), True),
 			("make --eval='override CFLAGS = -O0' -C libft", ("-C", "libft", "--eval=override CFLAGS = -O0"), False),
 			("make -I inc -C libft", ("-C", "libft", "-I", "inc"), False), ("make -C libft", ("-C", "libft"), True)):
 			with self.subTest(command):
@@ -531,7 +582,7 @@ class TestWhatMakeCompilesWith(unittest.TestCase):
 				self.another()
 				kept = (("SHELL", "/bin/bash"),) if "SHELL" in prefix else ()
 				self.assertEqual(self.optimized(f"all:\n\t{prefix} make -C libft\n", files),
-					(True, [("all",), (("-C", "libft"), kept) if kept else ("-C", "libft")]))
+					(True, [("all",), (("-C", "libft"), kept, ".") if kept else ("-C", "libft")]))
 
 	def test_a_variable_before_make_never_leads_out_of_the_copy(self):
 		"""HOME=... TMPDIR=... make -C libft: its make -n still has the HOME and TMPDIR of the scratch copy."""

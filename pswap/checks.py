@@ -234,7 +234,7 @@ class Workspace:
 		finally:
 			scratch.cleanup()
 
-	def dry_run(self, *args, environ=None):
+	def dry_run(self, *args, environ=None, where="."):
 		"""(exit code, the commands) of make -n -B with these arguments: what make would run to build all again.
 
 		In a scratch copy: even with -n, make runs the commands of the files a
@@ -242,13 +242,14 @@ class Workspace:
 		$(MAKE)), of a target already built too (-B). HOME and TMPDIR lead into
 		the scratch copy, where they write. `environ`: more variables for
 		make, as a VAR=value before a make gives them; never HOME nor TMPDIR.
-		The answer names the folders of this copy, as if make had run here, and
-		is kept, for the checks that ask the same thing (by the arguments, and
-		the variables when there are some). When there can be no scratch copy,
-		make runs here.
+		`where`: the folder of the copy the shell that runs make stands in
+		(PWD, make()). The answer names the folders of this copy, as if make
+		had run here, and is kept, for the checks that ask the same thing (by
+		the arguments, and the variables and the folder when they are not the
+		usual ones). When there can be no scratch copy, make runs here.
 		"""
 		environ = {name: value for name, value in (environ or {}).items() if name not in ("HOME", "TMPDIR")}
-		key = (args, tuple(sorted(environ.items()))) if environ else args
+		key = (args, tuple(sorted(environ.items())), where) if environ or where != "." else args
 		if key not in self.dry_runs:
 			try:
 				with self.scratch() as scratch:
@@ -256,18 +257,26 @@ class Workspace:
 					home.mkdir()
 					temporary.mkdir()
 					status, output = scratch.make("-n", "-B", *args,
-						environ={**environ, "HOME": str(home), "TMPDIR": str(temporary)})
+						environ={**environ, "HOME": str(home), "TMPDIR": str(temporary)}, where=where)
 					# make says the real folder, when the temporary one is behind a link (on a Mac).
 					output = output.replace(str(scratch.path.resolve()), str(self.path.resolve()))
 					self.dry_runs[key] = status, output.replace(str(scratch.path), str(self.path))
 			except OSError:
-				self.dry_runs[key] = self.make("-n", "-B", *args, environ=environ)
+				self.dry_runs[key] = self.make("-n", "-B", *args, environ=environ, where=where)
 		return self.dry_runs[key]
 
-	def make(self, *args, timeout=300, environ=None):
+	def make(self, *args, timeout=300, environ=None, where="."):
 		"""Run make in the copy; return (exit code, what it printed: its output, then its errors). Its messages in
-		English; `environ`: more variables. Past what a run of the suites may print (run.MAX_OUTPUT), it is stopped."""
-		env = {**os.environ, "MAKEFLAGS": "", **(environ or {}), "LC_ALL": "C", "LANG": "C"}
+		English; `environ`: more variables. Past what a run of the suites may print (run.MAX_OUTPUT), it is stopped.
+
+		make takes PWD from the environment as $(PWD), and -C does not change
+		it: PWD is the folder of the copy where the student would stand when
+		running this make (`where`, from the root of the copy: the root for
+		the build), never the folder the tester was started from, that may be
+		the student's project ($(PWD)/obj would be written there).
+		"""
+		env = {**os.environ, "MAKEFLAGS": "", **(environ or {}), "LC_ALL": "C", "LANG": "C",
+			"PWD": os.path.normpath(os.path.join(self.path, where))}
 		done = run_program("make", ["-C", str(self.path), *args], timeout=timeout, text=True, env=env)
 		if done.failed is not None:
 			return 127, t("make cannot run: {error}", error=done.failed)
@@ -397,7 +406,7 @@ ENTERING = re.compile(r"^\S*make(?:\[\d+\])?: (Entering|Leaving) directory [`'](
 MAX_FOLDERS = 8
 # What a VAR=value before a plain make sets that its make -n is not given: the tester sets them for every make -n
 # (the folders of the scratch copy, English messages), whatever the build has.
-TESTER_SET = re.compile(r"HOME|TMPDIR|LANG|LANGUAGE|LC_\w+")
+TESTER_SET = re.compile(r"HOME|TMPDIR|PWD|LANG|LANGUAGE|LC_\w+")
 # What a VAR=value before a plain make may set that changes make itself (its options, its makefiles), the programs
 # found and how they load, or how the shell starts: that make is not followed, its -O is not seen.
 UNFOLLOWED = re.compile(r"PATH|CDPATH|IFS|ENV|BASH_ENV|LD_\w+|DYLD_\w+|(?:GNU)?MAKE\w*|MFLAGS")
@@ -620,12 +629,12 @@ def optimized(workspace, *goals):
 	make -n: ask only when it matters (calloc found).
 	"""
 	root = os.path.realpath(workspace.path)
-	todo, asked, entered = [((goal,), ()) for goal in goals], set(), set()
+	todo, asked, entered = [((goal,), (), ".") for goal in goals], set(), set()
 	while todo:
 		job = todo.pop(0)
 		asked.add(job)
-		args, variables = job
-		_, output = workspace.dry_run(*args, environ=dict(variables))
+		args, variables, standing = job
+		_, output = workspace.dry_run(*args, environ=dict(variables), where=standing)
 		where = [os.path.join(root, args[1]) if args[:1] == ("-C",) else root]
 		calls = []
 		for line in output.replace("\\\n", " ").splitlines():
@@ -654,9 +663,12 @@ def optimized(workspace, *goals):
 			# Its environment: the variables set before it. Not those of this make -n: the Makefile that runs it may
 			# have changed them (CFLAGS = ..., unexport CFLAGS), and only make knows what it exports.
 			inherited = {name: value for name, value in before.items() if not TESTER_SET.fullmatch(name)}
+			# Its PWD: where its shell stands (cd libft && make: libft; make -C libft: here), in the copy.
+			shell = os.path.realpath(os.path.join(base, folder))
+			standing = os.path.relpath(shell, root) if shell == root or shell.startswith(root + os.sep) else "."
 			# The project's folder: as its goals were asked (make all is make -n -B all), so make all in all ends.
 			job = (tuple(given) if target == root else ("-C", os.path.relpath(target, root), *given),
-				tuple(sorted(inherited.items())))
+				tuple(sorted(inherited.items())), standing)
 			if job not in asked and job not in todo and len(asked) + len(todo) < 1 + MAX_FOLDERS:
 				todo.append(job)
 	return False

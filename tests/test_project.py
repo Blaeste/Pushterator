@@ -97,6 +97,22 @@ class TestAGoodProject(ProjectTestCase):
 		self.assertEqual(checks["norm"].status, "KO")
 		self.assertIn("main.c: Error!", checks["norm"].detail)
 
+class TestThePwdOfMake(ProjectTestCase):
+
+	def test_a_makefile_with_pwd_is_built_and_judged_in_the_copy(self):
+		"""$(PWD)/obj for the objects and a $(shell touch $(PWD)/touched), the tester started from the project: make
+		takes PWD as $(PWD), -C does not change it. The copy is built and judged; the project stays as it is."""
+		makefile = GOOD_MAKEFILE.replace("OBJS = $(SRCS:.c=.o)",
+			"OBJ_DIR = $(PWD)/obj\nOBJS = $(SRCS:%.c=$(OBJ_DIR)/%.o)\nX := $(shell touch $(PWD)/touched)")
+		makefile = makefile.replace("%.o: %.c\n", "$(OBJ_DIR)/%.o: %.c\n\t@mkdir -p $(OBJ_DIR)\n")
+		project = make_project(self.folder, makefile)
+		with mock.patch.dict(os.environ, {"PWD": str(project)}):
+			_, result, checks = self.check(project)
+		for key in ("make.build", "make.relink", "make.clean", "make.fclean", "make.re", "bonus.checker"):
+			self.assertEqual(checks[key].status, "OK", (key, checks[key].detail))
+		self.assertTrue(os.access(result.push_swap, os.X_OK))
+		self.assertEqual(sorted(path.name for path in project.iterdir()), ["Makefile", "bonus.c", "main.c"])
+
 class TestBrokenProjects(ProjectTestCase):
 
 	def test_no_makefile(self):
