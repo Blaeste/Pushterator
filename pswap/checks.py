@@ -432,8 +432,8 @@ def shell_commands(text):
 
 	`folder` is where the command runs, from where its line starts ("."), after the cd before it and in its
 	parentheses; None when only the shell knows it (cd $(...), cd -). The words are those of the shell (VAR=value
-	before the command too), without quotes, redirections and the words that open a block (if, then, do...). A for loop gives its body once for each
-	of its words. A line the shell could not read (a quote left open) gives nothing.
+	before the command too), without quotes, redirections and the words that open a block (if, then, do...). A for
+	loop gives its body once for each of its words. A line the shell could not read (a quote left open) gives nothing.
 	"""
 	found = []
 	for line in text.replace("\\\n", " ").splitlines():
@@ -619,14 +619,16 @@ def optimized(workspace, *goals):
 	in what the build printed (an echo may print "cc -O2"). Nothing is built again.
 
 	make -n does not show what a make that is not $(MAKE) would run (make -C libft, cd libft && make, make $(NAME),
-	make -f other.mk): make -n -B runs in each folder such a make enters, with its goals, VAR=value and -f, and in
-	its environment the variables set before it (CFLAGS=-O2 make -C libft), as the shell gives them: a Makefile
-	that sets one still wins, as in the build. Then for the plain makes it finds there, with their own variables
-	only: what the Makefile between gives them (CFLAGS = ..., unexport) only make knows (MAX_FOLDERS at most). A folder a $(MAKE) entered is not read again (make -n showed it), but the project's
-	own folder is, for each other set of goals, VAR=value, -f and variables. Never in a folder out of the copy, nor
-	in one that only the shell knows ($(dirname ...), a script), nor for a make whose variables only the shell knows
-	($$X) or would change make itself or the shell (UNFOLLOWED): then the -O there is not seen. Each run costs a
-	make -n: ask only when it matters (calloc found).
+	make -f other.mk): make -n -B runs in each folder such a make enters, with its goals, VAR=value, -f and the
+	options that change what it reads (-e, -r, -R, -I, -o, -W, --eval); in its environment the variables set before
+	it (CFLAGS=-O2 make -C libft), as the shell gives them (a Makefile that sets one still wins, as in the build, but
+	with -e), and PWD where its shell stands (cd libft && make: libft; make -C libft: the root). Then for the plain
+	makes it finds there, with their own variables only: what the Makefile between gives them (CFLAGS = ..., unexport)
+	only make knows (MAX_FOLDERS at most). A folder a $(MAKE) entered is not read again (make -n showed it), but the
+	project's own folder is, for each other set of goals, VAR=value, -f and variables. Never in a folder out of the
+	copy, nor in one that only the shell knows ($(dirname ...), a script), nor for a make whose variables only the
+	shell knows ($$X) or would change make itself or the shell (UNFOLLOWED): then the -O there is not seen. Each run
+	costs a make -n: ask only when it matters (calloc found).
 	"""
 	root = os.path.realpath(workspace.path)
 	todo, asked, entered = [((goal,), (), ".") for goal in goals], set(), set()
