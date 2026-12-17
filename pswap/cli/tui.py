@@ -264,7 +264,8 @@ class HomeScreen(Screen):
 		if not typed:
 			return
 		path = Path(typed).expanduser()
-		path = (path if path.is_absolute() else Path.cwd() / path).resolve()
+		# realpath, not resolve(): on Python 3.10, resolve() raises on a link loop.
+		path = Path(os.path.realpath(path if path.is_absolute() else Path.cwd() / path))
 		if not path.is_dir():
 			self.query_one("#folder-status", Static).update(Text(t("No folder here: {path}", path=short_path(path)),
 				style="#f87171"))
@@ -478,7 +479,7 @@ class TesterApp(App):
 	def on_mount(self):
 		self.push_screen(HomeScreen(self.projects_root, last_project(self.settings)))
 		if self.folder is not None:
-			self.start_run(Path(self.folder).expanduser().resolve())
+			self.start_run(Path(os.path.realpath(Path(self.folder).expanduser())))
 
 	def real_run(self, folder, on_event):
 		self.clean_workspaces()

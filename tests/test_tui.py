@@ -8,6 +8,8 @@ import unittest
 from pathlib import Path
 
 import pswap.cli  # noqa: F401  (puts vendor/ in Python's path)
+from textual.widgets import Input
+
 from pswap.cli.tui import HomeScreen, TesterApp, RunScreen
 from pswap.engine import Report
 from pswap.project import Check
@@ -98,6 +100,30 @@ class TestTheRun(TuiTestCase):
 			await self.wait_report(pilot)
 		from pswap.find import last_project
 		self.assertEqual(last_project(self.settings), str(self.project))
+
+	@screen_test
+	async def test_a_folder_that_is_a_link_loop(self):
+		"""On Python 3.10, Path.resolve() raises on a link loop: given, it runs as it is; typed, there is no folder."""
+		loop = self.folder / "loop"
+		loop.symlink_to("loop")
+		folders = []
+
+		def run(folder, on_event):
+			folders.append(folder)
+			return Report(project=folder)
+
+		async with self.app(folder=loop, run=run).run_test(size=(110, 40)) as pilot:
+			await self.wait_report(pilot)
+		self.assertEqual(folders, [loop])
+		app = self.app()
+		async with app.run_test(size=(110, 40)) as pilot:
+			screen = app.screen
+			screen.query_one("#folder", Input).value = str(loop)
+			await pilot.pause()
+			await pilot.press("enter")
+			await pilot.pause()
+			self.assertIs(app.screen, screen)
+			self.assertIn("No folder here", rendered(screen.query_one("#folder-status")))
 
 	@screen_test
 	async def test_r_runs_again_and_f_chooses_another_folder(self):

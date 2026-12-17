@@ -63,5 +63,12 @@
  "The subject": "Le sujet",
  "subject {passed}/{total}": "sujet {passed}/{total}",
  "{level} under {count} {unit}": "{level} sous {count} {unit}",
- "{name} · the subject: {count} checks": "{name} · le sujet : {count} contrôles"
+ "{name} · the subject: {count} checks": "{name} · le sujet : {count} contrôles",
+ "Unreadable file in the project: {file}": "Fichier illisible dans le projet : {file}",
+ "{count} unreadable files in the project: {files}": "{count} fichiers illisibles dans le projet : {files}",
+ "{file}: {reason}": "{file} : {reason}",
+ "The tests cannot run: make these files readable (chmod u+r) or remove them, then run again.": "Les tests ne peuvent pas tourner : rends ces fichiers lisibles (chmod u+r) ou retire-les, puis relance.",
+ "a named pipe": "un tube nommé",
+ "a socket": "une socket",
+ "a device": "un périphérique"
 }

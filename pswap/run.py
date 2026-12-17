@@ -39,11 +39,12 @@ class Run:
 	failed: str = None
 	too_long: int = 0
 
-def run_program(program, args, stdin=b"", timeout=10, prefix=(), max_output=None, keep_errors=True, text=False):
+def run_program(program, args, stdin=b"", timeout=10, prefix=(), max_output=None, keep_errors=True, text=False,
+		env=None):
 	"""Run `program` with `args` (given as they are, no shell), `stdin` on its standard input (bytes or str).
 
 	`prefix` goes before the program (valgrind). text=True: its outputs are read as UTF-8, a wrong byte
-	replaced.
+	replaced. `env`: its environment, the tester's by default.
 
 	What it prints is read as it comes. Past `max_output` bytes (MAX_OUTPUT by default), its output and its
 	errors together, or past `timeout` s, it is killed and its pipes are closed at once: a process it started
@@ -58,7 +59,7 @@ def run_program(program, args, stdin=b"", timeout=10, prefix=(), max_output=None
 	deadline = start + timeout
 	try:
 		process = subprocess.Popen([*prefix, str(program), *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-			stderr=subprocess.PIPE)
+			stderr=subprocess.PIPE, env=env)
 	except OSError as error:
 		return Run(output(b""), output(b""), failed=str(error))
 	try:

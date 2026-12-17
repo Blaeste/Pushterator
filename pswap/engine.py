@@ -13,6 +13,7 @@ from pathlib import Path
 
 from pswap import NAME, __version__, report as kit, scale
 from pswap.cases import BENCH_SIZES, build_cases
+from pswap.checks import CopyError, copy_error
 from pswap.i18n import language, t
 from pswap.names import suite_rows
 from pswap.project import Workspace, check_project
@@ -61,7 +62,10 @@ def test_project(source, seed=42, runs=10, timeout=10, valgrind="valgrind", norm
 		return fail(report, emit, t("Folder not found: {path}", path=source), "")
 	if valgrind and not shutil.which(valgrind):
 		valgrind = None
-	workspace = Workspace(source)
+	try:
+		workspace = Workspace(source)
+	except CopyError as error:
+		return fail(report, emit, *copy_error(error.files))
 	try:
 		emit("step", {"step": "subject"})
 		project = check_project(workspace, norminette, on_check=lambda check: emit("check", check_dict(check)))

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from pswap.checks import (BUILTINS, KO, OK, SKIP, WARN, ProjectResult as KitResult, clean, compile_lines, has_rule,
-	makefile, nm, norm, readme, relink, symbol, tail)
+	makefile, nm, norm, optimized, readme, relink, symbol, tail)
 # What the tests and the visualizer import from here.
 from pswap.checks import Check, Workspace  # noqa: F401
 from pswap.i18n import t
@@ -51,17 +51,17 @@ def check_project(workspace, norminette="norminette", on_check=None):
 	if program is not None:
 		# Before clean: the .o files are read for the globals.
 		_globals(workspace, result)
-		_externals(workspace, result, "push_swap", "code.externals", output)
+		_externals(workspace, result, "push_swap", "code.externals", ("all",))
 		relink(workspace, result, make, "push_swap")
 		clean(workspace, result, make, "push_swap")
 	result.push_swap = workspace.program("push_swap")
-	_bonus(workspace, result, code, output)
+	_bonus(workspace, result, code)
 	_readme(workspace, result)
 	norm(workspace, result, norminette)
 	return result
 
-def _bonus(workspace, result, code, built):
-	"""make bonus builds checker, with what make already built: `built` is what it printed."""
+def _bonus(workspace, result, code):
+	"""make bonus builds checker, with what make already built."""
 	group = t("Bonus")
 	label = t("make bonus builds checker")
 	if not has_rule(code, "bonus"):
@@ -74,7 +74,7 @@ def _bonus(workspace, result, code, built):
 			tail(output) if status != 0 else t("make bonus ends without a checker program at the root"))
 	else:
 		result.add("bonus.checker", group, label, OK)
-		_externals(workspace, result, "checker", "bonus.externals", built + output, group)
+		_externals(workspace, result, "checker", "bonus.externals", ("all", "bonus"), group)
 	if workspace.program("push_swap") is None:
 		workspace.make()
 		result.push_swap = workspace.program("push_swap")
@@ -87,9 +87,6 @@ RUNTIME = {"__libc_start_main", "__cxa_finalize", "__gmon_start__", "_ITM_deregi
 	"__read_chk"}
 # As BUILTINS: what clang turns a loop or an array set to 0 into, on a Mac only.
 MAC_BUILTINS = {"__bzero", "memset_pattern16"}
-# A compile command with -O, -O1 to -O3, -Os, -Og, -Oz or -Ofast (not -O0), even inside an if or after a mkdir.
-OPTIMIZED = re.compile(r"(?:^|[\s@/;&|(])(?:cc|gcc|clang)(?:-\d+(?:\.\d+)*)?[ \t](?:[^\n#;&|]*[ \t])?['\"]?"
-	r"-O(?:[1-9sgz]|fast)?(?=['\"\s;)]|$)", re.MULTILINE)
 
 def _globals(workspace, result):
 	"""No global variable: the data symbols of the .o files (a static inside a function is only a warning)."""
@@ -169,21 +166,10 @@ def _mac_variables(objects):
 			variables.append(_variable(name[1:]))
 	return variables
 
-def _optimized(workspace, built):
-	"""Whether make compiles with -O, in the project or in its libft: what it printed when it built (`built`) says it, or
-	what make -n shows, that compile_lines() already asked for. Nothing is built again to know.
-
-	make -n shows the silent commands too, but not those of a libft built by make instead of $(MAKE). When they are
-	silent (@cc, .SILENT, make -s), its -O is not seen: calloc stays a KO there.
-	"""
-	_, shown = workspace.dry_run("all")
-	# A command may go on after a backslash.
-	return any(OPTIMIZED.search(output.replace("\\\n", " ")) for output in (shown, built))
-
-def _externals(workspace, result, program, key, built, group=None):
+def _externals(workspace, result, program, key, goals, group=None):
 	"""Only read, write, malloc, free and exit from the libc: the undefined symbols of the program.
 
-	`built` is what make printed when it built the program.
+	`goals`: those of make that build the program, for checks.optimized().
 	"""
 	group = group or t("Code")
 	label = t("Functions allowed by the subject ({program})", program=program)
@@ -195,7 +181,7 @@ def _externals(workspace, result, program, key, built, group=None):
 	used = names - RUNTIME - ALLOWED
 	added = BUILTINS | MAC_BUILTINS if sys.platform == "darwin" else BUILTINS
 	# gcc -O2 turns a malloc and its loop of zeros (an ft_calloc) into calloc; without -O, the call is the student's.
-	if "calloc" in used and _optimized(workspace, built):
+	if "calloc" in used and optimized(workspace, *goals):
 		added = added | {"calloc"}
 	forbidden, builtins = sorted(used - added), sorted(used & added)
 	if forbidden:

@@ -1,6 +1,7 @@
 """The whole run: the project, then the tests, the benchmarks summed up; the JSON and the events for 42pal."""
 
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -158,6 +159,38 @@ class TestTheCommandLine(EngineTestCase):
 	def test_a_folder_that_does_not_exist_is_a_usage_error(self):
 		done = self.run_cli(str(self.folder / "nothing"), "--plain")
 		self.assertEqual(done.returncode, 2)
+
+	def test_a_file_that_cannot_be_read_is_an_error(self):
+		"""In each output, with each file and why, the exit code of an error; the temporary folder is removed."""
+		project = make_fake_project(self.folder)
+		os.mkfifo(project / "pipe")
+		title, lines = "Unreadable file in the project: pipe", ["pipe: a named pipe"]
+		if os.geteuid() != 0:
+			(project / "secret.c").touch(0o000)
+			# A folder that can be listed but not entered (chmod -R 644 .).
+			(project / "srcs").mkdir()
+			(project / "srcs" / "a.c").touch()
+			(project / "srcs").chmod(0o644)
+			self.addCleanup((project / "srcs").chmod, 0o700)
+			title = "3 unreadable files in the project: pipe, secret.c, srcs/a.c"
+			lines += ["secret.c: Permission denied", "srcs/a.c: Permission denied"]
+		temporary = self.folder / "tmp"
+		temporary.mkdir()
+		path = self.folder / "out.json"
+		for mode in ("--plain", "--stream"):
+			with self.subTest(mode):
+				done = subprocess.run([str(LAUNCHER), str(project), mode, "--json", str(path), "--no-valgrind", "--no-color"],
+					capture_output=True, text=True, timeout=300, env=dict(os.environ, TMPDIR=str(temporary)))
+				self.assertEqual((done.returncode, done.stderr), (1, ""))
+				error = json.loads(path.read_text())["error"]
+				self.assertEqual((error["title"], error["detail"].splitlines()[:-1]), (title, lines))
+				if mode == "--plain":
+					self.assertIn(title, done.stdout)
+				else:
+					events = [json.loads(line) for line in done.stdout.splitlines()]
+					self.assertEqual([event["event"] for event in events], ["start", "error"])
+					self.assertEqual(events[-1]["title"], title)
+				self.assertEqual(list(temporary.iterdir()), [])
 
 	def test_only_some_steps(self):
 		project = make_fake_project(self.folder)

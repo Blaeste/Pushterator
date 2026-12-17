@@ -7,14 +7,19 @@ asks for, and the norm. Each tester's project.py calls them, in its order,
 between its own checks.
 
 The project itself is never touched: everything happens in a copy, made
-without what make builds, so that make starts from nothing. Each check gives
-OK or KO; WARN (to look at) and SKIP (could not be checked) are not counted.
+without what make builds, so that make starts from nothing. Nothing out of
+the copy is written either: a link that leads out of the project is not
+copied. Each check gives OK or KO; WARN (to look at) and SKIP (could not be
+checked) are not counted.
 """
 
 import copy
 import os
+import posixpath
 import re
+import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -24,6 +29,7 @@ from pathlib import Path
 
 from . import NAME, tester
 from .i18n import t
+from .run import run_program, too_long_text
 
 OK, KO, WARN, SKIP = "OK", "KO", "WARN", "SKIP"
 FLAGS = ("-Wall", "-Wextra", "-Werror")
@@ -58,7 +64,7 @@ def tail(text, lines=12):
 	return "\n".join(text.strip().splitlines()[-lines:])
 
 def _built(source):
-	"""What shutil.copytree must ignore to copy the project `source` without what make builds.
+	"""What _copy must ignore to copy the project `source` without what make builds.
 
 	Never copied: .git, the .o and .a files, what starts with the name of the
 	tester, and at the root what make builds (tester.BUILT).
@@ -73,6 +79,107 @@ def _built(source):
 		return skipped
 
 	return ignore
+
+class CopyError(Exception):
+	"""The project holds files the tester cannot read: files, [(path in the project, why)]."""
+
+	def __init__(self, files):
+		super().__init__(files)
+		self.files = files
+
+def copy_error(files):
+	"""The title and the detail of the error of a project that holds `files` the tester cannot read (CopyError)."""
+	names = [name for name, _ in files]
+	if len(names) == 1:
+		title = t("Unreadable file in the project: {file}", file=names[0])
+	else:
+		title = t("{count} unreadable files in the project: {files}", count=len(names),
+			files=", ".join(names[:3]) + (", …" if len(names) > 3 else ""))
+	lines = [t("{file}: {reason}", file=name, reason=reason) for name, reason in files[:10]]
+	if len(files) > 10:
+		lines.append("…")
+	lines.append(t("The tests cannot run: make these files readable (chmod u+r) or remove them, then run again."))
+	return title, "\n".join(lines)
+
+def _why(mode):
+	"""Why what is neither a folder, a link nor a regular file cannot be copied."""
+	if stat.S_ISFIFO(mode):
+		return t("a named pipe")
+	return t("a socket") if stat.S_ISSOCK(mode) else t("a device")
+
+def _copy(source, target, ignore=None, stand_ins=False):
+	"""Copy the folder `source` to `target`, with the rights and the dates of all it holds; return what cannot be
+	read in it, [(path in `source`, why)].
+
+	A link stays a link when it leads inside `source`: then it leads to the
+	same place inside `target`, even when it gives the whole path of
+	`source`. One that leads out of `source` is left out, so that nothing
+	done in `target` changes a folder of the student (at 42, git pushes the
+	link and not what it points to). What cannot be read (a file or a folder
+	nobody may read, a named pipe, a socket) is, with `stand_ins`, there
+	empty, with the same rights and dates (a named pipe stays one): make -n
+	only asks whether it is there and how old it is; what is in a folder
+	that can be listed but not entered (chmod 644) is left out, as make
+	cannot see it either. `ignore(folder, names)`
+	as for shutil.copytree. OSError when something cannot be written in
+	`target` (no room left).
+	"""
+	top = os.path.realpath(source)
+	unreadable = []
+
+	def name(path):
+		relative = os.path.relpath(path, source)
+		return str(source) if relative == "." else relative
+
+	def walk(folder, into):
+		os.mkdir(into)
+		try:
+			with os.scandir(folder) as found:
+				entries = sorted(found, key=lambda entry: entry.name)
+		except OSError as error:
+			entries = []
+			if not stand_ins:
+				unreadable.append((name(folder), error.strerror or str(error)))
+		skipped = ignore(folder, [entry.name for entry in entries]) if ignore else ()
+		for entry in entries:
+			if entry.name in skipped:
+				continue
+			path, copied = entry.path, os.path.join(into, entry.name)
+			try:
+				mode = entry.stat(follow_symlinks=False).st_mode
+			except OSError as error:
+				# In a folder that can be listed but not entered (chmod 644): make cannot see it either.
+				if not stand_ins:
+					unreadable.append((name(path), error.strerror or str(error)))
+				continue
+			if stat.S_ISLNK(mode):
+				real = os.path.realpath(path)
+				if real == top or real.startswith(top + os.sep):
+					os.symlink(os.path.relpath(os.path.join(target, os.path.relpath(real, top)), into), copied)
+					shutil.copystat(path, copied, follow_symlinks=False)
+				continue
+			if stat.S_ISDIR(mode):
+				walk(path, copied)
+				continue
+			why = None if stat.S_ISREG(mode) else _why(mode)
+			if why is None:
+				try:
+					shutil.copy2(path, copied)
+					continue
+				except PermissionError as error:
+					why = error.strerror
+			if not stand_ins:
+				unreadable.append((name(path), why))
+				continue
+			if stat.S_ISFIFO(mode):
+				os.mkfifo(copied)
+			else:
+				open(copied, "x").close()
+			shutil.copystat(path, copied)
+		shutil.copystat(folder, into)
+
+	walk(source, target)
+	return unreadable
 
 def _remove(root):
 	"""Remove the folder `root`, and the read-only folders in it, that rmtree alone leaves with their files.
@@ -89,7 +196,11 @@ def _remove(root):
 	shutil.rmtree(root, ignore_errors=True)
 
 class Workspace:
-	"""A copy of the project in a temporary folder, without what make builds; the tests may build there too."""
+	"""A copy of the project in a temporary folder, without what make builds; the tests may build there too.
+
+	CopyError when the project holds what the tester cannot read: then
+	nothing is left in the temporary folder.
+	"""
 
 	def __init__(self, source):
 		self.source = Path(source).resolve()
@@ -97,23 +208,28 @@ class Workspace:
 		self.path = self.root / (self.source.name or "project")
 		# What dry_run() found, by arguments.
 		self.dry_runs = {}
-		shutil.copytree(self.source, self.path, symlinks=True, ignore=_built(self.source))
+		try:
+			unreadable = _copy(self.source, self.path, ignore=_built(self.source))
+			if unreadable:
+				raise CopyError(unreadable)
+		except BaseException:
+			self.cleanup()
+			raise
 
 	@contextmanager
-	def scratch(self, clean=False):
-		"""A throwaway copy of the copy, a Workspace, then removed: the same files and dates, or with `clean` without
-		what make builds.
+	def scratch(self):
+		"""A throwaway copy of the copy, a Workspace, then removed: the same files and dates.
 
 		What make does there changes neither the files of the copy nor their
-		dates. It is in the folder of this workspace: cleanup() would remove it
-		too. OSError when it cannot be made whole: no room left, or make left a
-		named pipe or a file nobody can read.
+		dates. What make left in the copy that cannot be read is there empty
+		(_copy). It is in the folder of this workspace: cleanup() would remove
+		it too. OSError when it cannot be made: no room left.
 		"""
 		scratch = copy.copy(self)
 		scratch.root = Path(tempfile.mkdtemp(prefix="scratch-", dir=self.root))
 		scratch.path = scratch.root / self.path.name
 		try:
-			shutil.copytree(self.path, scratch.path, symlinks=True, ignore=_built(self.path) if clean else None)
+			_copy(self.path, scratch.path, stand_ins=True)
 			yield scratch
 		finally:
 			scratch.cleanup()
@@ -122,15 +238,19 @@ class Workspace:
 		"""(exit code, the commands) of make -n -B with these arguments: what make would run to build all again.
 
 		In a scratch copy: even with -n, make runs the commands of the files a
-		Makefile includes (the .d), of $(shell) and of the lines with a +. The
-		answer names the folders of this copy, as if make had run here, and is
-		kept, for the checks that ask the same thing. When there can be no
-		scratch copy, make runs here.
+		Makefile includes (the .d), of $(shell) and of the lines with a + (or
+		$(MAKE)), of a target already built too (-B). HOME and TMPDIR lead into
+		the scratch copy, where they write. The answer names the folders of
+		this copy, as if make had run here, and is kept, for the checks that
+		ask the same thing. When there can be no scratch copy, make runs here.
 		"""
 		if args not in self.dry_runs:
 			try:
 				with self.scratch() as scratch:
-					status, output = scratch.make("-n", "-B", *args)
+					home, temporary = scratch.root / "home", scratch.root / "tmp"
+					home.mkdir()
+					temporary.mkdir()
+					status, output = scratch.make("-n", "-B", *args, environ={"HOME": str(home), "TMPDIR": str(temporary)})
 					# make says the real folder, when the temporary one is behind a link (on a Mac).
 					output = output.replace(str(scratch.path.resolve()), str(self.path.resolve()))
 					self.dry_runs[args] = status, output.replace(str(scratch.path), str(self.path))
@@ -138,17 +258,19 @@ class Workspace:
 				self.dry_runs[args] = self.make("-n", "-B", *args)
 		return self.dry_runs[args]
 
-	def make(self, *args, timeout=300):
-		"""Run make in the copy; return (exit code, what it printed). Its messages in English."""
-		env = dict(os.environ, LC_ALL="C", LANG="C", MAKEFLAGS="")
-		try:
-			done = subprocess.run(["make", "-C", str(self.path), *args], capture_output=True, text=True,
-				errors="replace", timeout=timeout, env=env, stdin=subprocess.DEVNULL)
-		except subprocess.TimeoutExpired:
+	def make(self, *args, timeout=300, environ=None):
+		"""Run make in the copy; return (exit code, what it printed: its output, then its errors). Its messages in
+		English; `environ`: more variables. Past what a run of the suites may print (run.MAX_OUTPUT), it is stopped."""
+		env = dict(os.environ, LC_ALL="C", LANG="C", MAKEFLAGS="", **(environ or {}))
+		done = run_program("make", ["-C", str(self.path), *args], timeout=timeout, text=True, env=env)
+		if done.failed is not None:
+			return 127, t("make cannot run: {error}", error=done.failed)
+		if done.timed_out:
 			return 124, t("make took more than {seconds} s", seconds=timeout)
-		except OSError as error:
-			return 127, t("make cannot run: {error}", error=error)
-		return done.returncode, done.stdout + done.stderr
+		output = done.stdout + done.stderr
+		if done.too_long:
+			return 1, f"{output}\n{too_long_text(done.too_long)}"
+		return done.code, output
 
 	def has(self, name):
 		return (self.path / name).is_file()
@@ -247,6 +369,249 @@ def clean(workspace, result, group, target):
 		"" if rebuilt else tail(output))
 	if not rebuilt:
 		workspace.make()
+
+# What make -n shows, read as the shell runs it (shell_commands): what ends a command, and the words that open or
+# close a block, skipped at the start of a command.
+SEPARATORS = {";", "&&", "||", "|", "&", "|&", ";;"}
+KEYWORDS = {"if", "then", "else", "elif", "fi", "while", "until", "do", "done", "!", "{", "}"}
+# A redirection: >, >>, 2>&1 (read as 2, >&, 1), &>, <.
+REDIRECTION = re.compile(r"[<>&]*[<>][<>&|]*")
+# The operators of the shell, that shlex gives together when nothing is between them: ");" is ")" then ";".
+OPERATORS = re.compile(r"&&|\|\||;;|\|&|>>|>&|&>|<<|>\||<&|[;|&()<>]")
+# A variable set for a command (CC=cc make), and the programs that run the command that follows them.
+ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+WRAPPERS = {"env", "time", "command", "exec", "nice", "nohup", "ccache"}
+# A compiler of C: cc, gcc, clang, with a version (gcc-12) or a target (x86_64-linux-gnu-gcc).
+C_COMPILER = re.compile(r"(?:[\w.+-]+-)?(?:cc|gcc|clang)(?:-\d+(?:\.\d+)*)?")
+# A level of optimization: -O, -O0 to -O3, -Os, -Og, -Oz, -Ofast.
+LEVEL = re.compile(r"-O(?:\d+|s|g|z|fast)?")
+# make -w (and -C) says where it goes, for its commands and those of each $(MAKE) it runs.
+ENTERING = re.compile(r"^\S*make(?:\[\d+\])?: (Entering|Leaving) directory [`'](.*)'$")
+# The most make -n run after those of the goals asked, one for each plain make found.
+MAX_FOLDERS = 8
+
+def _uncommented(line):
+	"""The shell line without its comment: from a # that starts a word, out of quotes."""
+	quote, escaped = None, False
+	for index, char in enumerate(line):
+		if escaped:
+			escaped = False
+		elif char == "\\" and quote != "'":
+			escaped = True
+		elif quote:
+			quote = None if char == quote else quote
+		elif char in "'\"":
+			quote = char
+		elif char == "#" and (index == 0 or line[index - 1] in " \t;&|()"):
+			return line[:index]
+	return line
+
+def shell_commands(text):
+	"""Each simple command of the shell lines `text` (what make -n prints): [(folder, words)].
+
+	`folder` is where the command runs, from where its line starts ("."), after the cd before it and in its
+	parentheses; None when only the shell knows it (cd $(...), cd -). The words are those of the shell, without
+	quotes, redirections and the words that open a block (if, then, do...). A for loop gives its body once for each
+	of its words. A line the shell could not read (a quote left open) gives nothing.
+	"""
+	found = []
+	for line in text.replace("\\\n", " ").splitlines():
+		lexer = shlex.shlex(_uncommented(line).lstrip(" \t@+-"), posix=True, punctuation_chars=True)
+		lexer.whitespace_split, lexer.commenters = True, ""
+		try:
+			tokens = [part for token in lexer for part in (OPERATORS.findall(token)
+				if not token.strip("();<>|&") else [token])]
+		except ValueError:
+			continue
+		_commands(tokens, ".", found)
+	return found
+
+def _commands(tokens, folder, found):
+	"""Add the simple commands of `tokens` (a shell line, read by shlex) to `found`, from `folder`."""
+	words, saved, depth, index = [], [], 0, 0
+
+	def end():
+		nonlocal folder
+		if words:
+			folder = _command(words, folder, found)
+			words.clear()
+
+	while index < len(tokens):
+		token = tokens[index]
+		index += 1
+		if depth:
+			# Inside $( ): words of the command, that only the shell can read.
+			depth += (token == "(") - (token == ")")
+			words.append(token)
+		elif token == "(" and words:
+			depth = 1
+			words.append(token)
+		elif token == "(":
+			saved.append(folder)
+		elif token == ")":
+			end()
+			folder = saved.pop() if saved else folder
+		elif token in SEPARATORS:
+			end()
+		elif REDIRECTION.fullmatch(token):
+			if words and words[-1].isdigit():
+				words.pop()
+			index += 1
+		elif token == "for" and not words:
+			index = _loop(tokens, index, folder, found)
+		elif token not in KEYWORDS or words:
+			words.append(token)
+	end()
+
+def _loop(tokens, index, folder, found):
+	"""for NAME in WORDS; do BODY; done, from tokens[index] (NAME): its body for each word; where it ends."""
+	if index + 1 >= len(tokens) or tokens[index + 1] != "in":
+		return index
+	name, start = tokens[index], index + 2
+	end = start
+	while end < len(tokens) and tokens[end] not in SEPARATORS:
+		end += 1
+	if end + 1 >= len(tokens) or tokens[end + 1] != "do":
+		return index
+	body, depth, close = [], 1, end + 2
+	while close < len(tokens):
+		depth += (tokens[close] == "do") - (tokens[close] == "done")
+		if depth == 0:
+			break
+		body.append(tokens[close])
+		close += 1
+	variable = re.compile(r"\$(?:\{" + re.escape(name) + r"\}|" + re.escape(name) + r"(?!\w))")
+	for value in tokens[start:end]:
+		_commands([variable.sub(lambda match: value, token) for token in body], folder, found)
+	return close + 1
+
+def _command(words, folder, found):
+	"""Add the simple command `words` run from `folder` to `found`; return where the next one runs (after a cd)."""
+	words = list(words)
+	while words and ASSIGNMENT.match(words[0]):
+		words.pop(0)
+	if not words:
+		return folder
+	if words[0] != "cd":
+		found.append((folder, words))
+		return folder
+	targets = [word for word in words[1:] if not word.startswith("-") or word == "-"]
+	if folder is None or not targets or targets[0] == "-" or any(char in targets[0] for char in "$`"):
+		return None
+	return posixpath.normpath(posixpath.join(folder, targets[0]))
+
+def _unwrapped(words):
+	"""The words of the command itself: without the variables set for it and the programs that run it (env, time...)."""
+	index = 0
+	while index < len(words):
+		if ASSIGNMENT.match(words[index]):
+			index += 1
+		elif posixpath.basename(words[index]) in WRAPPERS:
+			index += 1
+			while index < len(words) and words[index].startswith("-"):
+				index += 2 if words[index] in ("-u", "-n") else 1
+		else:
+			break
+	return words[index:]
+
+def compiles_with_o(words):
+	"""Whether the command `words` compiles C with -O: a compiler as its command word (after VAR=..., env, time...),
+	-c or a .c file (a link, or -M and -E, compile nothing), and its last -O is not -O0."""
+	words = _unwrapped(words)
+	if not words or not C_COMPILER.fullmatch(posixpath.basename(words[0])):
+		return False
+	options = words[1:]
+	if not ("-c" in options or any(word.endswith(".c") for word in options)) or {"-E", "-M", "-MM"} & set(options):
+		return False
+	levels = [word for word in options if LEVEL.fullmatch(word)]
+	return bool(levels) and not (levels[-1][2:].isdigit() and int(levels[-1][2:]) == 0)
+
+def _make_call(words):
+	"""(folders of its -C, what it is given: goals, VAR=value, -f) when `words` runs make, else None."""
+	words = _unwrapped(words)
+	if not words or posixpath.basename(words[0]) not in ("make", "gmake"):
+		return None
+	folders, given, index = [], [], 1
+	while index < len(words):
+		word = words[index]
+		index += 1
+		if word == "--":
+			given += words[index:]
+			break
+		if word.startswith("--"):
+			name, equal, value = word.partition("=")
+			if not equal and name in ("--directory", "--file", "--makefile", "--include-dir", "--old-file", "--assume-old",
+					"--new-file", "--assume-new", "--what-if", "--eval") and index < len(words):
+				value, index = words[index], index + 1
+			if name == "--directory":
+				folders.append(value)
+			elif name in ("--file", "--makefile"):
+				given += ["-f", value]
+		elif word.startswith("-") and len(word) > 1:
+			for position, letter in enumerate(word[1:], 1):
+				if letter in "CfIoW":
+					value = word[position + 1:]
+					if not value and index < len(words):
+						value, index = words[index], index + 1
+					if letter == "C":
+						folders.append(value)
+					elif letter == "f":
+						given += ["-f", value]
+					break
+				if letter in "jl":
+					if position + 1 == len(word) and index < len(words) and words[index].isdigit():
+						index += 1
+					break
+		else:
+			given.append(word)
+	return folders, given
+
+def optimized(workspace, *goals):
+	"""Whether make compiles C with -O for these goals: read in the commands make -n shows (Workspace.dry_run), never
+	in what the build printed (an echo may print "cc -O2"). Nothing is built again.
+
+	make -n does not show what a make that is not $(MAKE) would run (make -C libft, cd libft && make, make $(NAME),
+	make -f other.mk): make -n -B runs in each folder such a make enters, with its goals, VAR=value and -f, then
+	for the plain makes it finds there (MAX_FOLDERS at most). A folder a $(MAKE) entered is not read again (make
+	-n showed it), but the project's own folder is, for each other set of goals, VAR=value and -f. Never in a folder
+	out of the copy, nor in one that only the shell knows ($(dirname ...), a script): then the -O there is not
+	seen. Each run costs a make -n: ask only when it matters (calloc found).
+	"""
+	root = os.path.realpath(workspace.path)
+	todo, asked, entered = [(goal,) for goal in goals], set(), set()
+	while todo:
+		args = todo.pop(0)
+		asked.add(args)
+		_, output = workspace.dry_run(*args)
+		where = [os.path.join(root, args[1]) if args[:1] == ("-C",) else root]
+		calls = []
+		for line in output.replace("\\\n", " ").splitlines():
+			moved = ENTERING.match(line)
+			if moved and moved[1] == "Entering":
+				where.append(os.path.realpath(moved[2]))
+				entered.add(where[-1])
+				continue
+			if moved:
+				if len(where) > 1:
+					where.pop()
+				continue
+			for folder, words in shell_commands(line):
+				if compiles_with_o(words):
+					return True
+				call = _make_call(words)
+				if call is not None and folder is not None:
+					calls.append((where[-1], folder, *call))
+		for base, folder, folders, given in calls:
+			if any(char in part for part in (folder, *folders) for char in "$`"):
+				continue
+			target = os.path.realpath(os.path.join(base, folder, *folders))
+			if target != root and (target in entered or not target.startswith(root + os.sep) or not os.path.isdir(target)):
+				continue
+			# The project's folder: as its goals were asked (make all is make -n -B all), so make all in all ends.
+			job = tuple(given) if target == root else ("-C", os.path.relpath(target, root), *given)
+			if job not in asked and job not in todo and len(asked) + len(todo) < 1 + MAX_FOLDERS:
+				todo.append(job)
+	return False
 
 # A compiler may turn a loop into one of these: a warning, not an error.
 BUILTINS = {"memset", "memcpy", "memmove", "memcmp", "strlen", "bzero"}
