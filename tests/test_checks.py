@@ -480,11 +480,41 @@ class TestWhatMakeCompilesWith(unittest.TestCase):
 		self.another()
 		files = {"libs/Makefile": "all:\n\t@make -s -C ft\n", "libs/ft/Makefile": library}
 		variables = (("CFLAGS", "-O2"), ("X", "1"))
+		# The plain make in libs does not get them: only make knows what libs exports (the KO T33 accepts).
 		self.assertEqual(self.optimized("all:\n\tX=1 CFLAGS=-O2 make -C libs\n", files),
-			(True, [("all",), (("-C", "libs"), variables), (("-C", "libs/ft"), variables)]))
+			(False, [("all",), (("-C", "libs"), variables), ("-C", "libs/ft")]))
 		self.another()
 		makefile = "CFLAGS ?= -Wall\nall:\n\tCFLAGS=-O2 make prog\nprog:\n\t@cc $(CFLAGS) -c main.c\n"
 		self.assertEqual(self.optimized(makefile), (True, [("all",), (("prog",), (("CFLAGS", "-O2"),))]))
+
+	def test_the_makefile_between_decides_what_a_plain_make_gets(self):
+		"""CFLAGS=-O2 make -C libft, then a plain make -C sub in libft: sub gets what libft exports, its own CFLAGS or
+		nothing (unexport), never the -O2 written before the first make."""
+		sub = {"libft/sub/Makefile": "CFLAGS ?= -Wall\nall:\n\t@cc $(CFLAGS) -c x.c\n"}
+		for libft in ("CFLAGS = -Wall -Wextra -Werror\n", "unexport CFLAGS\n", "CFLAGS ?= -Wall\n"):
+			for name, text in (("?=", sub["libft/sub/Makefile"]), ("+=", sub["libft/sub/Makefile"].replace("?=", "+="))):
+				with self.subTest(libft, sub=name):
+					self.another()
+					files = {"libft/Makefile": libft + "all:\n\tmake -C sub\n", "libft/sub/Makefile": text}
+					self.assertEqual(self.optimized("all:\n\tCFLAGS=-O2 make -C libft\n", files),
+						(False, [("all",), (("-C", "libft"), (("CFLAGS", "-O2"),)), ("-C", "libft/sub")]))
+
+	def test_the_options_that_change_what_make_reads(self):
+		"""-e (the environment over the Makefile), --eval, -I: kept in what the plain make is given."""
+		library = {"libft/Makefile": "CFLAGS = -O2\n-include flags.mk\nall:\n\t@cc $(CFLAGS) -c ft.c\n",
+			"libft/inc/flags.mk": "CFLAGS = -O0\n"}
+		low = (("CFLAGS", "-O0"),)
+		for command, job, expected in (("CFLAGS=-O0 make -e -C libft", (("-C", "libft", "-e"), low), False),
+			("CFLAGS=-O0 make --environment-overrides -C libft", (("-C", "libft", "-e"), low), False),
+			("CFLAGS=-O0 make -se -C libft", (("-C", "libft", "-e"), low), False),
+			("CFLAGS=-O0 make -C libft", (("-C", "libft"), low), True),
+			("CFLAGS=-O3 make -e -C libft", (("-C", "libft", "-e"), (("CFLAGS", "-O3"),)), True),
+			("make --eval='override CFLAGS = -O0' -C libft", ("-C", "libft", "--eval=override CFLAGS = -O0"), False),
+			("make -I inc -C libft", ("-C", "libft", "-I", "inc"), False), ("make -C libft", ("-C", "libft"), True)):
+			with self.subTest(command):
+				self.another()
+				files = dict(library) if "-I" in command else {"libft/Makefile": library["libft/Makefile"]}
+				self.assertEqual(self.optimized(f"all:\n\t{command}\n", files), (expected, [("all",), job]))
 
 	def test_variables_before_make_the_tester_keeps_or_does_not_follow(self):
 		"""HOME, TMPDIR and the language are the tester's for every make -n: such a make is followed without them. One

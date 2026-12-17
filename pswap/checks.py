@@ -549,9 +549,17 @@ def compiles_with_o(words):
 	levels = [word for word in options if LEVEL.fullmatch(word)]
 	return bool(levels) and not (levels[-1][2:].isdigit() and int(levels[-1][2:]) == 0)
 
+# The options of make that change what it reads (its variables, its rules, its makefiles, the files it remakes):
+# kept in what a plain make is given, its make -n has them too. The others only change what it prints or how fast.
+KEPT_LETTERS = "erR"
+KEPT_LONG = {"--environment-overrides": "-e", "--no-builtin-rules": "-r", "--no-builtin-variables": "-R"}
+KEPT_WITH_VALUE = {"--file": "-f", "--makefile": "-f", "--include-dir": "-I", "--old-file": "-o", "--assume-old": "-o",
+	"--new-file": "-W", "--assume-new": "-W", "--what-if": "-W"}
+
 def _make_call(words):
-	"""(folders of its -C, what it is given: goals, VAR=value, -f, the variables set for it: VAR=value before it or
-	after env) when `words` runs make, else None."""
+	"""(folders of its -C, what it is given: goals, VAR=value, -f and the options that change what make reads (-e,
+	-r, -R, -I, -o, -W, --eval), the variables set for it: VAR=value before it or after env) when `words` runs
+	make, else None."""
 	variables = {}
 	words = _unwrapped(words, variables)
 	if not words or posixpath.basename(words[0]) not in ("make", "gmake"):
@@ -570,8 +578,12 @@ def _make_call(words):
 				value, index = words[index], index + 1
 			if name == "--directory":
 				folders.append(value)
-			elif name in ("--file", "--makefile"):
-				given += ["-f", value]
+			elif name in KEPT_WITH_VALUE:
+				given += [KEPT_WITH_VALUE[name], value]
+			elif name == "--eval":
+				given.append(f"--eval={value}")
+			elif name in KEPT_LONG:
+				given.append(KEPT_LONG[name])
 		elif word.startswith("-") and len(word) > 1:
 			for position, letter in enumerate(word[1:], 1):
 				if letter in "CfIoW":
@@ -580,13 +592,15 @@ def _make_call(words):
 						value, index = words[index], index + 1
 					if letter == "C":
 						folders.append(value)
-					elif letter == "f":
-						given += ["-f", value]
+					else:
+						given += [f"-{letter}", value]
 					break
 				if letter in "jl":
 					if position + 1 == len(word) and index < len(words) and words[index].isdigit():
 						index += 1
 					break
+				if letter in KEPT_LETTERS:
+					given.append(f"-{letter}")
 		else:
 			given.append(word)
 	return folders, given, variables
@@ -598,8 +612,8 @@ def optimized(workspace, *goals):
 	make -n does not show what a make that is not $(MAKE) would run (make -C libft, cd libft && make, make $(NAME),
 	make -f other.mk): make -n -B runs in each folder such a make enters, with its goals, VAR=value and -f, and in
 	its environment the variables set before it (CFLAGS=-O2 make -C libft), as the shell gives them: a Makefile
-	that sets one still wins, as in the build. Then for the plain makes it finds there, that have these variables
-	too (MAX_FOLDERS at most). A folder a $(MAKE) entered is not read again (make -n showed it), but the project's
+	that sets one still wins, as in the build. Then for the plain makes it finds there, with their own variables
+	only: what the Makefile between gives them (CFLAGS = ..., unexport) only make knows (MAX_FOLDERS at most). A folder a $(MAKE) entered is not read again (make -n showed it), but the project's
 	own folder is, for each other set of goals, VAR=value, -f and variables. Never in a folder out of the copy, nor
 	in one that only the shell knows ($(dirname ...), a script), nor for a make whose variables only the shell knows
 	($$X) or would change make itself or the shell (UNFOLLOWED): then the -O there is not seen. Each run costs a
@@ -637,8 +651,9 @@ def optimized(workspace, *goals):
 			target = os.path.realpath(os.path.join(base, folder, *folders))
 			if target != root and (target in entered or not target.startswith(root + os.sep) or not os.path.isdir(target)):
 				continue
-			# Its environment: the one of this make -n, and the variables set before it.
-			inherited = {**dict(variables), **{name: value for name, value in before.items() if not TESTER_SET.fullmatch(name)}}
+			# Its environment: the variables set before it. Not those of this make -n: the Makefile that runs it may
+			# have changed them (CFLAGS = ..., unexport CFLAGS), and only make knows what it exports.
+			inherited = {name: value for name, value in before.items() if not TESTER_SET.fullmatch(name)}
 			# The project's folder: as its goals were asked (make all is make -n -B all), so make all in all ends.
 			job = (tuple(given) if target == root else ("-C", os.path.relpath(target, root), *given),
 				tuple(sorted(inherited.items())))
