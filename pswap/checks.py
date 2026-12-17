@@ -273,10 +273,12 @@ class Workspace:
 		it: PWD is the folder of the copy where the student would stand when
 		running this make (`where`, from the root of the copy: the root for
 		the build), never the folder the tester was started from, that may be
-		the student's project ($(PWD)/obj would be written there).
+		the student's project ($(PWD)/obj would be written there). Nor the
+		MAKELEVEL of a make that would run the tester: this make is the one
+		the student starts.
 		"""
-		env = {**os.environ, "MAKEFLAGS": "", **(environ or {}), "LC_ALL": "C", "LANG": "C",
-			"PWD": os.path.normpath(os.path.join(self.path, where))}
+		env = {**{name: value for name, value in os.environ.items() if name != "MAKELEVEL"}, "MAKEFLAGS": "",
+			**(environ or {}), "LC_ALL": "C", "LANG": "C", "PWD": os.path.normpath(os.path.join(self.path, where))}
 		done = run_program("make", ["-C", str(self.path), *args], timeout=timeout, text=True, env=env)
 		if done.failed is not None:
 			return 127, t("make cannot run: {error}", error=done.failed)
@@ -400,16 +402,74 @@ WRAPPERS = {"env", "time", "command", "exec", "nice", "nohup", "ccache"}
 C_COMPILER = re.compile(r"(?:[\w.+-]+-)?(?:cc|gcc|clang)(?:-\d+(?:\.\d+)*)?")
 # A level of optimization: -O, -O0 to -O3, -Os, -Og, -Oz, -Ofast.
 LEVEL = re.compile(r"-O(?:\d+|s|g|z|fast)?")
-# make -w (and -C) says where it goes, for its commands and those of each $(MAKE) it runs.
-ENTERING = re.compile(r"^\S*make(?:\[\d+\])?: (Entering|Leaving) directory [`'](.*)'$")
+# make -w (and -C) says where it goes, for its commands and those of each $(MAKE) it runs (make[1]: ...: one it runs).
+ENTERING = re.compile(r"^\S*make(\[\d+\])?: (Entering|Leaving) directory [`'](.*)'$")
 # The most make -n run after those of the goals asked, one for each plain make found.
 MAX_FOLDERS = 8
 # What a VAR=value before a plain make sets that its make -n is not given: the tester sets them for every make -n
 # (the folders of the scratch copy, English messages), whatever the build has.
-TESTER_SET = re.compile(r"HOME|TMPDIR|PWD|LANG|LANGUAGE|LC_\w+")
+TESTER_SET = re.compile(r"HOME|TMPDIR|LANG|LANGUAGE|LC_\w+")
 # What a VAR=value before a plain make may set that changes make itself (its options, its makefiles), the programs
-# found and how they load, or how the shell starts: that make is not followed, its -O is not seen.
-UNFOLLOWED = re.compile(r"PATH|CDPATH|IFS|ENV|BASH_ENV|LD_\w+|DYLD_\w+|(?:GNU)?MAKE\w*|MFLAGS")
+# found and how they load, how the shell starts, or $(PWD): that make is not followed, its -O is not seen.
+UNFOLLOWED = re.compile(r"PATH|CDPATH|IFS|ENV|BASH_ENV|PWD|LD_\w+|DYLD_\w+|(?:GNU)?MAKE\w*|MFLAGS")
+# make 4.3 (job.c) runs a recipe line itself, without /bin/sh, unless the line has one of these characters out of
+# single quotes, an = in its first word (VAR=value make) or one of these words first. A make it runs itself keeps the
+# PWD of the make that runs it (-C does not change it); one the shell runs has the folder of the shell (dash, bash
+# set PWD to it), after its cd.
+SH_CHARS = set("#;\"*?[]&|<>(){}$`^~!")
+SH_CMDS = {".", ":", "alias", "bg", "break", "case", "cd", "command", "continue", "eval", "exec", "exit", "export",
+	"fc", "fg", "for", "getopts", "hash", "if", "jobs", "login", "logout", "read", "readonly", "return", "set", "shift",
+	"test", "times", "trap", "type", "ulimit", "umask", "unalias", "unset", "wait", "while"}
+# What sends every line to the shell (SHELL, .SHELLFLAGS, .ONESHELL, IFS), or gives the makes a make runs another PWD
+# (PWD = ..., unexport PWD): when a file of the copy has one, only make knows the PWD of a make it runs itself.
+SHELL_SETTINGS = re.compile(rb"(?:\bSHELL|\.SHELLFLAGS|\bIFS|\bPWD)\s*(?::{1,3}|[+?!])?=|\.ONESHELL\b"
+	rb"|\b(?:define|undefine|unexport)\b[^\n]*(?:\bSHELL\b|\.SHELLFLAGS|\bIFS\b|\bPWD\b)")
+# What the shell runs that changes its folder or its PWD as only it knows: what follows has no folder (None).
+SHELL_MOVES = {".", "source", "eval", "pushd", "popd"}
+SHELL_SETS = {"export", "unset", "readonly", "local", "declare", "typeset"}
+
+def without_shell(line):
+	"""Whether make runs the recipe line `line` (as make -n shows it) itself, without the shell, as job.c of make 4.3
+	reads it with its own SHELL (/bin/sh): no character of SH_CHARS out of single quotes, no = in the first word, a
+	first word not in SH_CMDS, no quote left open."""
+	words, word, quoted, index, line = [], "", False, 0, line.strip(" \t")
+	while index < len(line):
+		char = line[index]
+		if quoted:
+			quoted = char != "'"
+			word += char if quoted else ""
+		elif char == "'":
+			quoted = True
+		elif char in SH_CHARS or (char == "=" and not words):
+			return False
+		elif char == "\\":
+			index += 1
+			word += line[index:index + 1]
+		elif char in " \t":
+			words.append(word)
+			word = ""
+			while line[index + 1:index + 2] in (" ", "\t"):
+				index += 1
+		else:
+			word += char
+		index += 1
+	words.append(word)
+	return not quoted and words[0] not in SH_CMDS
+
+def _settings(root):
+	"""(whether a file of the copy `root` names PWD, whether one has what SHELL_SETTINGS finds, whether one has
+	--no-print-directory or the start of it: a $(MAKE) may then say nothing of the folder it goes to)."""
+	found = [False, False, False]
+	for folder, _, files in os.walk(root):
+		for name in files:
+			try:
+				with open(os.path.join(folder, name), "rb") as stream:
+					data = stream.read(1 << 20)
+			except OSError:
+				continue
+			found = [found[0] or b"PWD" in data, found[1] or SHELL_SETTINGS.search(data) is not None,
+				found[2] or b"--no-p" in data]
+	return tuple(found)
 
 def _uncommented(line):
 	"""The shell line without its comment: from a # that starts a word, out of quotes."""
@@ -512,6 +572,11 @@ def _command(words, folder, found):
 	start = 0
 	while start < len(words) and ASSIGNMENT.match(words[start]):
 		start += 1
+	# PWD=x; export PWD=x; unset PWD; . ./env.sh; pushd: what runs next has a folder or a PWD only the shell knows.
+	first = words[start] if start < len(words) else None
+	if any(word.startswith("PWD=") for word in words[:start]) or first in SHELL_MOVES or (first in SHELL_SETS
+			and any(word == "PWD" or word.startswith("PWD=") for word in words[start:])):
+		return None
 	if start == len(words):
 		return folder
 	if words[start] != "cd":
@@ -526,7 +591,8 @@ def _unwrapped(words, variables=None):
 	"""The words of the command itself: without the variables set for it and the programs that run it (env, time...).
 
 	`variables`, a dict: gets the variables set for it (VAR=value, before it or after env). Nothing when env runs it
-	in another folder or splits its words (-C, -S): only env knows what runs.
+	in another folder or splits its words (-C, -S): only env knows what runs. With `variables`, nothing either when env
+	clears or unsets variables (-i, -u): its environment, its $(PWD), only env knows.
 	"""
 	index = 0
 	while index < len(words):
@@ -540,6 +606,9 @@ def _unwrapped(words, variables=None):
 			index += 1
 			while index < len(words) and words[index].startswith("-"):
 				if wrapper == "env" and words[index].startswith(("-C", "-S", "--chdir", "--split-string")):
+					return []
+				if wrapper == "env" and variables is not None and (words[index] == "-" or
+						words[index].startswith(("-i", "-u", "--i", "--u"))):
 					return []
 				index += 2 if words[index] in ("-u", "-n", "--unset") else 1
 		else:
@@ -558,17 +627,42 @@ def compiles_with_o(words):
 	levels = [word for word in options if LEVEL.fullmatch(word)]
 	return bool(levels) and not (levels[-1][2:].isdigit() and int(levels[-1][2:]) == 0)
 
-# The options of make that change what it reads (its variables, its rules, its makefiles, the files it remakes):
-# kept in what a plain make is given, its make -n has them too. The others only change what it prints or how fast.
-KEPT_LETTERS = "erR"
-KEPT_LONG = {"--environment-overrides": "-e", "--no-builtin-rules": "-r", "--no-builtin-variables": "-R"}
-KEPT_WITH_VALUE = {"--file": "-f", "--makefile": "-f", "--include-dir": "-I", "--old-file": "-o", "--assume-old": "-o",
-	"--new-file": "-W", "--assume-new": "-W", "--what-if": "-W"}
+# make 4.3's options (main.c), a long one by what it means: its letter, or its name when it has none. A long option may
+# be shortened to the start of only one of them (--env); one make does not know, or too short (--e), stops make.
+SHORT_OPTIONS = "bBCdeEfhiIjklLmnoOpqrRsStvwW"
+LONG_OPTIONS = {"always-make": "B", "environment-overrides": "e", "eval": "E", "help": "h", "ignore-errors": "i",
+	"keep-going": "k", "check-symlink-times": "L", "just-print": "n", "dry-run": "n", "recon": "n",
+	"print-data-base": "p", "question": "q", "no-builtin-rules": "r", "no-builtin-variables": "R", "silent": "s",
+	"quiet": "s", "no-keep-going": "S", "stop": "S", "touch": "t", "version": "v", "print-directory": "w",
+	"directory": "C", "file": "f", "makefile": "f", "include-dir": "I", "jobs": "j", "load-average": "l",
+	"max-load": "l", "old-file": "o", "assume-old": "o", "output-sync": "O", "what-if": "W", "new-file": "W",
+	"assume-new": "W", "debug": "debug", "jobserver-auth": "jobserver-auth", "jobserver-fds": "jobserver-fds",
+	"trace": "trace", "no-print-directory": "no-print-directory", "sync-mutex": "sync-mutex", "no-silent": "no-silent",
+	"warn-undefined-variables": "warn-undefined-variables"}
+# The options that need a value: glued to the letter or after = (-Clibft, --directory=libft), else the next word. -O
+# and --debug take one only glued (-Otarget; -O target: target is a goal); -j and -l the next word when it is a
+# number (-j 4, -l 2.5).
+WITH_VALUE = {"C", "f", "I", "o", "W", "E", "jobserver-auth", "jobserver-fds", "sync-mutex"}
+GLUED_VALUE = {"O", "debug", "j", "l"}
+# A make given one of these runs no recipe (-n, -q, -t) or builds nothing (--help, --version): not followed.
+NO_RECIPE = {"h", "n", "q", "t", "v"}
+# The options that change what make reads (its variables, rules, makefiles, the files it remakes): kept in what a
+# plain make is given, its make -n has them too. The others only change what it prints or how fast.
+KEPT = {"e", "r", "R"}
+KEPT_WITH_VALUE = {"f", "I", "o", "W"}
+
+def _long_option(name):
+	"""What the long option `name` (without --) means to make (LONG_OPTIONS), or None: make does not know it."""
+	if name in LONG_OPTIONS:
+		return LONG_OPTIONS[name]
+	meanings = {meaning for option, meaning in LONG_OPTIONS.items() if option.startswith(name)}
+	return meanings.pop() if len(meanings) == 1 else None
 
 def _make_call(words):
 	"""(folders of its -C, what it is given: goals, VAR=value, -f and the options that change what make reads (-e,
 	-r, -R, -I, -o, -W, --eval), the variables set for it: VAR=value before it or after env) when `words` runs
-	make, else None."""
+	make, read as make 4.3 reads its options; else None, also for a make that builds nothing or stops on its
+	options."""
 	variables = {}
 	words = _unwrapped(words, variables)
 	if not words or posixpath.basename(words[0]) not in ("make", "gmake"):
@@ -580,39 +674,55 @@ def _make_call(words):
 		if word == "--":
 			given += words[index:]
 			break
+		options = []
 		if word.startswith("--"):
-			name, equal, value = word.partition("=")
-			if not equal and name in ("--directory", "--file", "--makefile", "--include-dir", "--old-file", "--assume-old",
-					"--new-file", "--assume-new", "--what-if", "--eval") and index < len(words):
-				value, index = words[index], index + 1
-			if name == "--directory":
-				folders.append(value)
-			elif name in KEPT_WITH_VALUE:
-				given += [KEPT_WITH_VALUE[name], value]
-			elif name == "--eval":
-				given.append(f"--eval={value}")
-			elif name in KEPT_LONG:
-				given.append(KEPT_LONG[name])
+			name, equal, value = word[2:].partition("=")
+			options.append((_long_option(name), value if equal else None))
 		elif word.startswith("-") and len(word) > 1:
 			for position, letter in enumerate(word[1:], 1):
-				if letter in "CfIoW":
-					value = word[position + 1:]
-					if not value and index < len(words):
-						value, index = words[index], index + 1
-					if letter == "C":
-						folders.append(value)
-					else:
-						given += [f"-{letter}", value]
+				glued = letter in WITH_VALUE or letter in GLUED_VALUE
+				value = (word[position + 1:] or None) if glued else None
+				options.append((letter if letter in SHORT_OPTIONS else None, value))
+				if glued:
 					break
-				if letter in "jl":
-					if position + 1 == len(word) and index < len(words) and words[index].isdigit():
-						index += 1
-					break
-				if letter in KEPT_LETTERS:
-					given.append(f"-{letter}")
 		else:
 			given.append(word)
+			continue
+		for meaning, value in options:
+			if meaning is None or meaning in NO_RECIPE or (value is not None and meaning not in WITH_VALUE
+					and meaning not in GLUED_VALUE):
+				return None
+			if meaning in WITH_VALUE and value is None:
+				if index == len(words):
+					return None
+				value, index = words[index], index + 1
+			elif value is None and index < len(words) and words[index] and (meaning == "j" and words[index].isdigit()
+					or meaning == "l" and words[index][0] in "0123456789."):
+				index += 1
+			if meaning == "C":
+				folders.append(value)
+			elif meaning == "E":
+				given.append(f"--eval={value}")
+			elif meaning in KEPT_WITH_VALUE:
+				given += [f"-{meaning}", value]
+			elif meaning in KEPT:
+				given.append(f"-{meaning}")
 	return folders, given, variables
+
+def _passed_down(given):
+	"""(the options of `given` a make passes down in MAKEFLAGS to every make it runs, -e, -r, -R and --eval; whether it
+	passes down what only make knows the meaning of there: variables, -I)."""
+	flags, more, index = [], False, 0
+	while index < len(given):
+		word = given[index]
+		index += 1
+		if word in ("-f", "-I", "-o", "-W"):
+			more, index = more or word == "-I", index + 1
+		elif word in ("-e", "-r", "-R") or word.startswith("--eval="):
+			flags.append(word)
+		elif "=" in word:
+			more = True
+	return tuple(flags), more
 
 def optimized(workspace, *goals):
 	"""Whether make compiles C with -O for these goals: read in the commands make -n shows (Workspace.dry_run), never
@@ -620,58 +730,98 @@ def optimized(workspace, *goals):
 
 	make -n does not show what a make that is not $(MAKE) would run (make -C libft, cd libft && make, make $(NAME),
 	make -f other.mk): make -n -B runs in each folder such a make enters, with its goals, VAR=value, -f and the
-	options that change what it reads (-e, -r, -R, -I, -o, -W, --eval); in its environment the variables set before
-	it (CFLAGS=-O2 make -C libft), as the shell gives them (a Makefile that sets one still wins, as in the build, but
-	with -e), and PWD where its shell stands (cd libft && make: libft; make -C libft: the root). Then for the plain
-	makes it finds there, with their own variables only: what the Makefile between gives them (CFLAGS = ..., unexport)
-	only make knows (MAX_FOLDERS at most). A folder a $(MAKE) entered is not read again (make -n showed it), but the
-	project's own folder is, for each other set of goals, VAR=value, -f and variables. Never in a folder out of the
-	copy, nor in one that only the shell knows ($(dirname ...), a script), nor for a make whose variables only the
-	shell knows ($$X) or would change make itself or the shell (UNFOLLOWED): then the -O there is not seen. Each run
-	costs a make -n: ask only when it matters (calloc found).
+	options that change what it reads (-e, -r, -R, -I, -o, -W, --eval), those its make passes down in MAKEFLAGS (-e,
+	-r, -R, --eval), in its environment the variables set before it (CFLAGS=-O2 make -C libft) as the shell gives
+	them (a Makefile that sets one still wins, as in the build, but with -e), and the PWD make gives it: the one of
+	its make when make runs the line itself (without_shell), else the folder of the shell, after its cd. Then for
+	the plain makes it finds there, but not for those of a make given variables (before it or VAR=value) or -I: what
+	they get of them depends on the Makefile between (CFLAGS = ..., unexport, MAKEOVERRIDES), only make knows; nor
+	for those make runs itself where only make knows their PWD (SHELL_SETTINGS in a copy that names PWD); nor for a
+	plain make after one that may be a $(MAKE) that did not say where it went (--no-print-directory in the copy):
+	its commands may be that make's. A folder a $(MAKE) entered is not read again (make -n showed it), but the
+	project's own folder is, for each other set of goals, VAR=value, -f and variables (MAX_FOLDERS at most). Never in
+	a folder out of the copy, nor in one that only the shell knows ($(dirname ...), a script), nor for a make whose
+	variables only the shell knows ($$X) or would change make itself, the shell or $(PWD) (UNFOLLOWED), nor for one
+	that builds nothing (-n, -q, -t) or stops on its options: then the -O there is not seen. Each run costs a make
+	-n: ask only when it matters (calloc found).
 	"""
 	root = os.path.realpath(workspace.path)
-	todo, asked, entered = [((goal,), (), ".") for goal in goals], set(), set()
+	todo, asked, entered, passed, settings = [((goal,), (), ".") for goal in goals], set(), set(), {}, []
 	while todo:
 		job = todo.pop(0)
 		asked.add(job)
 		args, variables, standing = job
 		_, output = workspace.dry_run(*args, environ=dict(variables), where=standing)
-		where = [os.path.join(root, args[1]) if args[:1] == ("-C",) else root]
-		calls = []
+		# Each make that runs, the one of the job first: [its folder, its PWD (None: only make knows), the options it
+		# passes down, whether it passes down what only make knows, the makes the last line it ran starts, whether a
+		# make it ran may have said nothing of where it went].
+		flags, more = passed.get(job, ((), False))
+		levels = [[os.path.realpath(os.path.join(root, args[1]) if args[:1] == ("-C",) else root),
+			os.path.normpath(os.path.join(root, standing)), flags, more, [], False]]
+		calls, waiting = [], None
 		for line in output.replace("\\\n", " ").splitlines():
 			moved = ENTERING.match(line)
-			if moved and moved[1] == "Entering":
-				where.append(os.path.realpath(moved[2]))
-				entered.add(where[-1])
-				continue
+			if waiting is not None and not (moved and moved[1] and moved[2] == "Entering"):
+				waiting[5] = True
+			waiting = None
 			if moved:
-				if len(where) > 1:
-					where.pop()
+				folder = os.path.realpath(moved[3])
+				entered.add(folder)
+				if moved[1] and moved[2] == "Entering":
+					# A $(MAKE) of the last line: what it got from it, else (not found) only make knows.
+					started = next((make for make in levels[-1][4] if make[0] == folder), (folder, None, flags, True))
+					levels.append([*started, [], False])
+				elif moved[1] and len(levels) > 1:
+					levels.pop()
 				continue
+			level, direct = levels[-1], without_shell(line)
+			level[4] = []
 			for folder, words in shell_commands(line):
 				if compiles_with_o(words):
 					return True
 				call = _make_call(words)
-				if call is not None and folder is not None:
-					calls.append((where[-1], folder, *call))
-		for base, folder, folders, given, before in calls:
-			if any(char in part for part in (folder, *folders, *before.values()) for char in "$`") or any(
+				if call is None or folder is None:
+					continue
+				folders, given, before = call
+				shell = os.path.realpath(os.path.join(level[0], folder))
+				target = os.path.realpath(os.path.join(shell, *folders))
+				# Its environment: the variables set before it (not those of this make -n: the Makefile that runs
+				# it may have changed them, CFLAGS = ..., unexport CFLAGS), and its PWD.
+				inherited = {name: value for name, value in before.items() if not TESTER_SET.fullmatch(name)}
+				options, gives = _passed_down(given)
+				more = level[3] or gives or bool(inherited)
+				started = (target, level[1] if direct else shell, (*level[2], *options), more)
+				level[4].append(started)
+				calls.append((level, level[5], folder, folders, given, before, inherited, direct, started))
+			waiting = level if level[4] else None
+		for level, unsure, folder, folders, given, before, inherited, direct, (target, pwd, options, more) in calls:
+			if unsure:
+				if not settings:
+					settings.append(_settings(root))
+				if settings[0][2]:
+					continue
+			if level[3] or any(char in part for part in (folder, *folders, *before.values()) for char in "$`") or any(
 					UNFOLLOWED.fullmatch(name) for name in before):
 				continue
-			target = os.path.realpath(os.path.join(base, folder, *folders))
 			if target != root and (target in entered or not target.startswith(root + os.sep) or not os.path.isdir(target)):
 				continue
-			# Its environment: the variables set before it. Not those of this make -n: the Makefile that runs it may
-			# have changed them (CFLAGS = ..., unexport CFLAGS), and only make knows what it exports.
-			inherited = {name: value for name, value in before.items() if not TESTER_SET.fullmatch(name)}
-			# Its PWD: where its shell stands (cd libft && make: libft; make -C libft: here), in the copy.
-			shell = os.path.realpath(os.path.join(base, folder))
-			standing = os.path.relpath(shell, root) if shell == root or shell.startswith(root + os.sep) else "."
+			if direct and pwd != level[0]:
+				# make runs it itself: the PWD of its make, unless SHELL, .SHELLFLAGS, .ONESHELL, IFS or PWD are set
+				# somewhere (the shell, another PWD); that matters only when something names PWD.
+				if not settings:
+					settings.append(_settings(root))
+				names, sets, _ = settings[0]
+				if names and (sets or pwd is None):
+					continue
+				pwd = pwd or level[0]
+			if pwd != root and not pwd.startswith(root + os.sep):
+				continue
 			# The project's folder: as its goals were asked (make all is make -n -B all), so make all in all ends.
-			job = (tuple(given) if target == root else ("-C", os.path.relpath(target, root), *given),
-				tuple(sorted(inherited.items())), standing)
+			arguments = (*level[2], *given)
+			job = (arguments if target == root else ("-C", os.path.relpath(target, root), *arguments),
+				tuple(sorted(inherited.items())), os.path.relpath(pwd, root))
 			if job not in asked and job not in todo and len(asked) + len(todo) < 1 + MAX_FOLDERS:
+				passed[job] = (options, more)
 				todo.append(job)
 	return False
 
