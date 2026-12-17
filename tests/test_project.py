@@ -322,6 +322,18 @@ class TestCallocInAProgram(ProjectTestCase):
 		project = self.project("plain", libft=silent.replace("-O2", "-O0"), build="@make -sC libft")
 		self.assertEqual(self.verdict(project)[0], self.FORBIDDEN)
 
+	def test_a_plain_make_in_the_project_folder(self):
+		"""all: make $(NAME) (or make -C ., make -f build.mk): make -n -B again, with the goals and -f of the call."""
+		for number, build in enumerate(("make $(NAME)", "make -C . $(NAME)", "@make -s $(NAME)", "make -f build.mk")):
+			for flags, expected in (("-O2", self.ALLOWED), ("", self.FORBIDDEN)):
+				with self.subTest(build, flags=flags):
+					project = self.project(f"project{number}{flags}", flags)
+					makefile = project / "Makefile"
+					if "build.mk" in build:
+						(project / "build.mk").write_text(makefile.read_text())
+					makefile.write_text(makefile.read_text().replace("all: $(NAME)\n", f"all:\n\t{build}\n"))
+					self.assertEqual(self.verdict(project)[0], expected)
+
 	def test_an_echo_is_no_compile_command(self):
 		"""What the build printed is not read: an echo may print a compile command with -O2."""
 		for number, echo in enumerate(("@echo cc -O2 -c $<", "@printf 'cc -O2 -c %s\\n' $<", '@echo "$(CC) -O2 $<"')):

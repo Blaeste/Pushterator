@@ -461,6 +461,24 @@ class TestWhatMakeCompilesWith(unittest.TestCase):
 		files = {"libft/Makefile": "all:\n\t@cc -O0 -c ft.c\n"}
 		self.assertEqual(self.optimized("all:\n\t$(MAKE) -C libft\n\tmake -C libft\n\tmake all\n", files), (False, [("all",)]))
 
+	def test_a_plain_make_in_the_project_folder(self):
+		"""make $(NAME), make -C . $(NAME), make -f other.mk: make -n -B with the goals and -f of the call, as for a
+		folder; never twice the same, so that make all in all ends."""
+		rules = "NAME = prog\n$(NAME):\n\t@cc -Wall FLAGS -c main.c\n"
+		for command, files, args in (("make $(NAME)", {}, ("prog",)), ("make -C . $(NAME)", {}, ("prog",)),
+			("@make -s $(NAME) > /dev/null", {}, ("prog",)), ("make -f build.mk", {"build.mk": rules}, ("-f", "build.mk"))):
+			for flags, expected in (("-O2", True), ("-O0", False)):
+				with self.subTest(command, flags=flags):
+					self.another()
+					makefile = f"all:\n\t{command}\n" + ("" if files else rules.replace("FLAGS", flags))
+					others = {name: text.replace("FLAGS", flags) for name, text in files.items()}
+					self.assertEqual(self.optimized(makefile, others), (expected, [("all",), args]))
+		for makefile, runs in (("all:\n\tmake all\n", [("all",)]), ("all:\n\tmake -C . all\n", [("all",)]),
+			("all:\n\tmake\n", [("all",), ()]), ("all:\n\tmake re\nre:\n\tmake all\n", [("all",), ("re",)])):
+			with self.subTest(makefile):
+				self.another()
+				self.assertEqual(self.optimized(makefile + "\tcc -c main.c\n"), (False, runs))
+
 	def test_the_bonus(self):
 		makefile = "all:\n\tcc -c main.c\nbonus:\n\t@cc -O2 -c bonus.c\n"
 		self.assertEqual(self.optimized(makefile), (False, [("all",)]))

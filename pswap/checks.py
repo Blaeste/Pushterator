@@ -387,7 +387,7 @@ C_COMPILER = re.compile(r"(?:[\w.+-]+-)?(?:cc|gcc|clang)(?:-\d+(?:\.\d+)*)?")
 LEVEL = re.compile(r"-O(?:\d+|s|g|z|fast)?")
 # make -w (and -C) says where it goes, for its commands and those of each $(MAKE) it runs.
 ENTERING = re.compile(r"^\S*make(?:\[\d+\])?: (Entering|Leaving) directory [`'](.*)'$")
-# The most folders read with make -n after the project, one for each plain make found.
+# The most make -n run after those of the goals asked, one for each plain make found.
 MAX_FOLDERS = 8
 
 def _uncommented(line):
@@ -570,18 +570,20 @@ def optimized(workspace, *goals):
 	"""Whether make compiles C with -O for these goals: read in the commands make -n shows (Workspace.dry_run), never
 	in what the build printed (an echo may print "cc -O2"). Nothing is built again.
 
-	make -n does not show what a make that is not $(MAKE) would run (make -C libft, cd libft && make): make -n -B
-	runs in each folder such a make enters, with its goals, VAR=value and -f, then in those it finds there
-	(MAX_FOLDERS at most). Never in a folder out of the copy, nor in one that only the shell knows ($(dirname ...),
-	a script): then the -O there is not seen. Each folder costs a make -n: ask only when it matters (calloc found).
+	make -n does not show what a make that is not $(MAKE) would run (make -C libft, cd libft && make, make $(NAME),
+	make -f other.mk): make -n -B runs in each folder such a make enters, with its goals, VAR=value and -f, then
+	for the plain makes it finds there (MAX_FOLDERS at most). A folder a $(MAKE) entered is not read again (make
+	-n showed it), but the project's own folder is, for each other set of goals, VAR=value and -f. Never in a folder
+	out of the copy, nor in one that only the shell knows ($(dirname ...), a script): then the -O there is not
+	seen. Each run costs a make -n: ask only when it matters (calloc found).
 	"""
 	root = os.path.realpath(workspace.path)
-	todo, asked, entered = [(goal,) for goal in goals], set(), {root}
+	todo, asked, entered = [(goal,) for goal in goals], set(), set()
 	while todo:
 		args = todo.pop(0)
 		asked.add(args)
 		_, output = workspace.dry_run(*args)
-		where = [os.path.join(root, args[1]) if args[0] == "-C" else root]
+		where = [os.path.join(root, args[1]) if args[:1] == ("-C",) else root]
 		calls = []
 		for line in output.replace("\\\n", " ").splitlines():
 			moved = ENTERING.match(line)
@@ -603,9 +605,10 @@ def optimized(workspace, *goals):
 			if any(char in part for part in (folder, *folders) for char in "$`"):
 				continue
 			target = os.path.realpath(os.path.join(base, folder, *folders))
-			if target in entered or not target.startswith(root + os.sep) or not os.path.isdir(target):
+			if target != root and (target in entered or not target.startswith(root + os.sep) or not os.path.isdir(target)):
 				continue
-			job = ("-C", os.path.relpath(target, root), *given)
+			# The project's folder: as its goals were asked (make all is make -n -B all), so make all in all ends.
+			job = tuple(given) if target == root else ("-C", os.path.relpath(target, root), *given)
 			if job not in asked and job not in todo and len(asked) + len(todo) < 1 + MAX_FOLDERS:
 				todo.append(job)
 	return False
