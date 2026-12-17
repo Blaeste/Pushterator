@@ -234,34 +234,40 @@ class Workspace:
 		finally:
 			scratch.cleanup()
 
-	def dry_run(self, *args):
+	def dry_run(self, *args, environ=None):
 		"""(exit code, the commands) of make -n -B with these arguments: what make would run to build all again.
 
 		In a scratch copy: even with -n, make runs the commands of the files a
 		Makefile includes (the .d), of $(shell) and of the lines with a + (or
 		$(MAKE)), of a target already built too (-B). HOME and TMPDIR lead into
-		the scratch copy, where they write. The answer names the folders of
-		this copy, as if make had run here, and is kept, for the checks that
-		ask the same thing. When there can be no scratch copy, make runs here.
+		the scratch copy, where they write. `environ`: more variables for
+		make, as a VAR=value before a make gives them; never HOME nor TMPDIR.
+		The answer names the folders of this copy, as if make had run here, and
+		is kept, for the checks that ask the same thing (by the arguments, and
+		the variables when there are some). When there can be no scratch copy,
+		make runs here.
 		"""
-		if args not in self.dry_runs:
+		environ = {name: value for name, value in (environ or {}).items() if name not in ("HOME", "TMPDIR")}
+		key = (args, tuple(sorted(environ.items()))) if environ else args
+		if key not in self.dry_runs:
 			try:
 				with self.scratch() as scratch:
 					home, temporary = scratch.root / "home", scratch.root / "tmp"
 					home.mkdir()
 					temporary.mkdir()
-					status, output = scratch.make("-n", "-B", *args, environ={"HOME": str(home), "TMPDIR": str(temporary)})
+					status, output = scratch.make("-n", "-B", *args,
+						environ={**environ, "HOME": str(home), "TMPDIR": str(temporary)})
 					# make says the real folder, when the temporary one is behind a link (on a Mac).
 					output = output.replace(str(scratch.path.resolve()), str(self.path.resolve()))
-					self.dry_runs[args] = status, output.replace(str(scratch.path), str(self.path))
+					self.dry_runs[key] = status, output.replace(str(scratch.path), str(self.path))
 			except OSError:
-				self.dry_runs[args] = self.make("-n", "-B", *args)
-		return self.dry_runs[args]
+				self.dry_runs[key] = self.make("-n", "-B", *args, environ=environ)
+		return self.dry_runs[key]
 
 	def make(self, *args, timeout=300, environ=None):
 		"""Run make in the copy; return (exit code, what it printed: its output, then its errors). Its messages in
 		English; `environ`: more variables. Past what a run of the suites may print (run.MAX_OUTPUT), it is stopped."""
-		env = dict(os.environ, LC_ALL="C", LANG="C", MAKEFLAGS="", **(environ or {}))
+		env = {**os.environ, "MAKEFLAGS": "", **(environ or {}), "LC_ALL": "C", "LANG": "C"}
 		done = run_program("make", ["-C", str(self.path), *args], timeout=timeout, text=True, env=env)
 		if done.failed is not None:
 			return 127, t("make cannot run: {error}", error=done.failed)
@@ -389,6 +395,12 @@ LEVEL = re.compile(r"-O(?:\d+|s|g|z|fast)?")
 ENTERING = re.compile(r"^\S*make(?:\[\d+\])?: (Entering|Leaving) directory [`'](.*)'$")
 # The most make -n run after those of the goals asked, one for each plain make found.
 MAX_FOLDERS = 8
+# What a VAR=value before a plain make sets that its make -n is not given: the tester sets them for every make -n
+# (the folders of the scratch copy, English messages), whatever the build has.
+TESTER_SET = re.compile(r"HOME|TMPDIR|LANG|LANGUAGE|LC_\w+")
+# What a VAR=value before a plain make may set that changes make itself (its options, its makefiles), the programs
+# found and how they load, or how the shell starts: that make is not followed, its -O is not seen.
+UNFOLLOWED = re.compile(r"PATH|CDPATH|IFS|ENV|BASH_ENV|LD_\w+|DYLD_\w+|(?:GNU)?MAKE\w*|MFLAGS")
 
 def _uncommented(line):
 	"""The shell line without its comment: from a # that starts a word, out of quotes."""
@@ -410,8 +422,8 @@ def shell_commands(text):
 	"""Each simple command of the shell lines `text` (what make -n prints): [(folder, words)].
 
 	`folder` is where the command runs, from where its line starts ("."), after the cd before it and in its
-	parentheses; None when only the shell knows it (cd $(...), cd -). The words are those of the shell, without
-	quotes, redirections and the words that open a block (if, then, do...). A for loop gives its body once for each
+	parentheses; None when only the shell knows it (cd $(...), cd -). The words are those of the shell (VAR=value
+	before the command too), without quotes, redirections and the words that open a block (if, then, do...). A for loop gives its body once for each
 	of its words. A line the shell could not read (a quote left open) gives nothing.
 	"""
 	found = []
@@ -486,30 +498,41 @@ def _loop(tokens, index, folder, found):
 	return close + 1
 
 def _command(words, folder, found):
-	"""Add the simple command `words` run from `folder` to `found`; return where the next one runs (after a cd)."""
-	words = list(words)
-	while words and ASSIGNMENT.match(words[0]):
-		words.pop(0)
-	if not words:
+	"""Add the simple command `words` run from `folder` to `found`, with the VAR=value before it; return where the
+	next one runs (after a cd)."""
+	start = 0
+	while start < len(words) and ASSIGNMENT.match(words[start]):
+		start += 1
+	if start == len(words):
 		return folder
-	if words[0] != "cd":
-		found.append((folder, words))
+	if words[start] != "cd":
+		found.append((folder, list(words)))
 		return folder
-	targets = [word for word in words[1:] if not word.startswith("-") or word == "-"]
+	targets = [word for word in words[start + 1:] if not word.startswith("-") or word == "-"]
 	if folder is None or not targets or targets[0] == "-" or any(char in targets[0] for char in "$`"):
 		return None
 	return posixpath.normpath(posixpath.join(folder, targets[0]))
 
-def _unwrapped(words):
-	"""The words of the command itself: without the variables set for it and the programs that run it (env, time...)."""
+def _unwrapped(words, variables=None):
+	"""The words of the command itself: without the variables set for it and the programs that run it (env, time...).
+
+	`variables`, a dict: gets the variables set for it (VAR=value, before it or after env). Nothing when env runs it
+	in another folder or splits its words (-C, -S): only env knows what runs.
+	"""
 	index = 0
 	while index < len(words):
 		if ASSIGNMENT.match(words[index]):
+			if variables is not None:
+				name, _, value = words[index].partition("=")
+				variables[name] = value
 			index += 1
 		elif posixpath.basename(words[index]) in WRAPPERS:
+			wrapper = posixpath.basename(words[index])
 			index += 1
 			while index < len(words) and words[index].startswith("-"):
-				index += 2 if words[index] in ("-u", "-n") else 1
+				if wrapper == "env" and words[index].startswith(("-C", "-S", "--chdir", "--split-string")):
+					return []
+				index += 2 if words[index] in ("-u", "-n", "--unset") else 1
 		else:
 			break
 	return words[index:]
@@ -527,8 +550,10 @@ def compiles_with_o(words):
 	return bool(levels) and not (levels[-1][2:].isdigit() and int(levels[-1][2:]) == 0)
 
 def _make_call(words):
-	"""(folders of its -C, what it is given: goals, VAR=value, -f) when `words` runs make, else None."""
-	words = _unwrapped(words)
+	"""(folders of its -C, what it is given: goals, VAR=value, -f, the variables set for it: VAR=value before it or
+	after env) when `words` runs make, else None."""
+	variables = {}
+	words = _unwrapped(words, variables)
 	if not words or posixpath.basename(words[0]) not in ("make", "gmake"):
 		return None
 	folders, given, index = [], [], 1
@@ -564,25 +589,29 @@ def _make_call(words):
 					break
 		else:
 			given.append(word)
-	return folders, given
+	return folders, given, variables
 
 def optimized(workspace, *goals):
 	"""Whether make compiles C with -O for these goals: read in the commands make -n shows (Workspace.dry_run), never
 	in what the build printed (an echo may print "cc -O2"). Nothing is built again.
 
 	make -n does not show what a make that is not $(MAKE) would run (make -C libft, cd libft && make, make $(NAME),
-	make -f other.mk): make -n -B runs in each folder such a make enters, with its goals, VAR=value and -f, then
-	for the plain makes it finds there (MAX_FOLDERS at most). A folder a $(MAKE) entered is not read again (make
-	-n showed it), but the project's own folder is, for each other set of goals, VAR=value and -f. Never in a folder
-	out of the copy, nor in one that only the shell knows ($(dirname ...), a script): then the -O there is not
-	seen. Each run costs a make -n: ask only when it matters (calloc found).
+	make -f other.mk): make -n -B runs in each folder such a make enters, with its goals, VAR=value and -f, and in
+	its environment the variables set before it (CFLAGS=-O2 make -C libft), as the shell gives them: a Makefile
+	that sets one still wins, as in the build. Then for the plain makes it finds there, that have these variables
+	too (MAX_FOLDERS at most). A folder a $(MAKE) entered is not read again (make -n showed it), but the project's
+	own folder is, for each other set of goals, VAR=value, -f and variables. Never in a folder out of the copy, nor
+	in one that only the shell knows ($(dirname ...), a script), nor for a make whose variables only the shell knows
+	($$X) or would change make itself or the shell (UNFOLLOWED): then the -O there is not seen. Each run costs a
+	make -n: ask only when it matters (calloc found).
 	"""
 	root = os.path.realpath(workspace.path)
-	todo, asked, entered = [(goal,) for goal in goals], set(), set()
+	todo, asked, entered = [((goal,), ()) for goal in goals], set(), set()
 	while todo:
-		args = todo.pop(0)
-		asked.add(args)
-		_, output = workspace.dry_run(*args)
+		job = todo.pop(0)
+		asked.add(job)
+		args, variables = job
+		_, output = workspace.dry_run(*args, environ=dict(variables))
 		where = [os.path.join(root, args[1]) if args[:1] == ("-C",) else root]
 		calls = []
 		for line in output.replace("\\\n", " ").splitlines():
@@ -601,14 +630,18 @@ def optimized(workspace, *goals):
 				call = _make_call(words)
 				if call is not None and folder is not None:
 					calls.append((where[-1], folder, *call))
-		for base, folder, folders, given in calls:
-			if any(char in part for part in (folder, *folders) for char in "$`"):
+		for base, folder, folders, given, before in calls:
+			if any(char in part for part in (folder, *folders, *before.values()) for char in "$`") or any(
+					UNFOLLOWED.fullmatch(name) for name in before):
 				continue
 			target = os.path.realpath(os.path.join(base, folder, *folders))
 			if target != root and (target in entered or not target.startswith(root + os.sep) or not os.path.isdir(target)):
 				continue
+			# Its environment: the one of this make -n, and the variables set before it.
+			inherited = {**dict(variables), **{name: value for name, value in before.items() if not TESTER_SET.fullmatch(name)}}
 			# The project's folder: as its goals were asked (make all is make -n -B all), so make all in all ends.
-			job = tuple(given) if target == root else ("-C", os.path.relpath(target, root), *given)
+			job = (tuple(given) if target == root else ("-C", os.path.relpath(target, root), *given),
+				tuple(sorted(inherited.items())))
 			if job not in asked and job not in todo and len(asked) + len(todo) < 1 + MAX_FOLDERS:
 				todo.append(job)
 	return False

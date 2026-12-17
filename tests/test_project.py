@@ -322,6 +322,17 @@ class TestCallocInAProgram(ProjectTestCase):
 		project = self.project("plain", libft=silent.replace("-O2", "-O0"), build="@make -sC libft")
 		self.assertEqual(self.verdict(project)[0], self.FORBIDDEN)
 
+	def test_a_variable_set_before_a_plain_make(self):
+		"""CFLAGS=-O2 make -C libft: make -n -B in the libft has CFLAGS in its environment, as the shell gives it."""
+		libft = "CFLAGS ?= -Wall -Wextra -Werror\n" + LIBFT_MAKEFILE.replace("cc -Wall -Wextra -Werror FLAGS", "cc $(CFLAGS)")
+		for number, build in enumerate(("CFLAGS=-O2 make -C libft", 'CFLAGS="-Wall -O2" make -C libft',
+			"cd libft && CFLAGS=-O2 make", "env CFLAGS=-O2 make -C libft")):
+			for level, expected in (("-O2", self.ALLOWED), ("-O0", self.FORBIDDEN)):
+				with self.subTest(build, level=level):
+					project = self.project(f"project{number}{level}", libft=libft, build=build.replace("-O2", level))
+					self.assertEqual(self.verdict(project)[0], expected)
+		self.assertEqual(self.verdict(self.project("none", libft=libft))[0], self.FORBIDDEN)
+
 	def test_a_plain_make_in_the_project_folder(self):
 		"""all: make $(NAME) (or make -C ., make -f build.mk): make -n -B again, with the goals and -f of the call."""
 		for number, build in enumerate(("make $(NAME)", "make -C . $(NAME)", "@make -s $(NAME)", "make -f build.mk")):

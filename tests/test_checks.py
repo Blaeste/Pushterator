@@ -369,6 +369,10 @@ class TestTheShellCommands(unittest.TestCase):
 		self.assertEqual(checks.shell_commands("(cd a&&make);(cd b||make)|cat>log&&cc -c x.c>/dev/null 2>&1\n"),
 			[("a", ["make"]), ("b", ["make"]), (".", ["cat"]), (".", ["cc", "-c", "x.c"])])
 
+	def test_the_variables_set_for_a_command(self):
+		self.assertEqual(checks.shell_commands('CFLAGS="-Wall -O2" make -C libft; X=1 cd sub && Y= make; Z=1\n'),
+			[(".", ["CFLAGS=-Wall -O2", "make", "-C", "libft"]), ("sub", ["Y=", "make"])])
+
 	def test_what_only_the_shell_knows(self):
 		self.assertEqual(checks.shell_commands("cd $(dirname x) && make; cd - && make; cd && make\n"),
 			[(None, ["make"]), (None, ["make"]), (None, ["make"])])
@@ -456,6 +460,59 @@ class TestWhatMakeCompilesWith(unittest.TestCase):
 		files["libs/Makefile"] = "all:\n\tmake -C ft\n"
 		self.another()
 		self.assertEqual(self.optimized("all:\n\tcd libs && $(MAKE)\n", files), (True, [("all",), ("-C", "libs/ft")]))
+
+	def test_the_variables_set_before_a_plain_make(self):
+		"""CFLAGS=-O2 make -C libft: its make -n -B has them in its environment, as the shell gives them, and so do the
+		plain makes it runs; a Makefile that sets the variable still wins, as in the build."""
+		library = "CFLAGS ?= -Wall\nall:\n\t@cc $(CFLAGS) -c ft.c\n"
+		for command, value, expected in (("CFLAGS=-O2 make -C libft", "-O2", True),
+			('CFLAGS="-Wall -O3" make -C libft', "-Wall -O3", True), ("cd libft && CFLAGS=-O2 make", "-O2", True),
+			("env CFLAGS=-O2 make -C libft", "-O2", True), ("for o in -O2; do CFLAGS=$$o make -C libft; done", "-O2", True),
+			("CFLAGS=-O0 make -C libft", "-O0", False)):
+			with self.subTest(command):
+				self.another()
+				runs = [("all",), (("-C", "libft"), (("CFLAGS", value),))]
+				self.assertEqual(self.optimized(f"all:\n\t{command}\n", {"libft/Makefile": library}), (expected, runs))
+		self.another()
+		runs = [("all",), (("-C", "libft"), (("CFLAGS", "-O2"),))]
+		self.assertEqual(self.optimized("all:\n\tCFLAGS=-O2 make -C libft\n", {"libft/Makefile": library.replace("?=", "=")}),
+			(False, runs))
+		self.another()
+		files = {"libs/Makefile": "all:\n\t@make -s -C ft\n", "libs/ft/Makefile": library}
+		variables = (("CFLAGS", "-O2"), ("X", "1"))
+		self.assertEqual(self.optimized("all:\n\tX=1 CFLAGS=-O2 make -C libs\n", files),
+			(True, [("all",), (("-C", "libs"), variables), (("-C", "libs/ft"), variables)]))
+		self.another()
+		makefile = "CFLAGS ?= -Wall\nall:\n\tCFLAGS=-O2 make prog\nprog:\n\t@cc $(CFLAGS) -c main.c\n"
+		self.assertEqual(self.optimized(makefile), (True, [("all",), (("prog",), (("CFLAGS", "-O2"),))]))
+
+	def test_variables_before_make_the_tester_keeps_or_does_not_follow(self):
+		"""HOME, TMPDIR and the language are the tester's for every make -n: such a make is followed without them. One
+		that sets what changes make itself, the programs found or the shell, or a value only the shell knows: not
+		followed, the KO stays."""
+		files = {"libft/Makefile": "all:\n\t@cc -O2 -c ft.c\n"}
+		for prefix in ("PATH=/usr/bin", "MAKEFLAGS=e", "MAKEFILES=x.mk", "GNUMAKEFLAGS=-e", "MFLAGS=-e", "LD_PRELOAD=x.so",
+			"BASH_ENV=x", "CDPATH=/", "CFLAGS=$$EXTRA", "CFLAGS=$$(echo -O0)", "env -C libft"):
+			with self.subTest(prefix):
+				self.another()
+				self.assertEqual(self.optimized(f"all:\n\t{prefix} make -C libft\n", files), (False, [("all",)]))
+		for prefix in ("LANG=fr_FR.UTF-8", "LC_ALL=fr_FR.UTF-8 LANGUAGE=fr", "SHELL=/bin/bash"):
+			with self.subTest(prefix):
+				self.another()
+				kept = (("SHELL", "/bin/bash"),) if "SHELL" in prefix else ()
+				self.assertEqual(self.optimized(f"all:\n\t{prefix} make -C libft\n", files),
+					(True, [("all",), (("-C", "libft"), kept) if kept else ("-C", "libft")]))
+
+	def test_a_variable_before_make_never_leads_out_of_the_copy(self):
+		"""HOME=... TMPDIR=... make -C libft: its make -n still has the HOME and TMPDIR of the scratch copy."""
+		home, temporary = self.folder / "home", self.folder / "tmp"
+		home.mkdir()
+		temporary.mkdir()
+		writes = "X := $(shell touch $(HOME)/shell $$TMPDIR/shell)\nall:\n\t+touch ~/plus $(HOME)/plus $$TMPDIR/plus\n"
+		files = {"libft/Makefile": writes + "\t@cc -O2 -c ft.c\n"}
+		command = f"HOME={home} TMPDIR={temporary} make -C libft"
+		self.assertEqual(self.optimized(f"all:\n\t{command}\n", files), (True, [("all",), ("-C", "libft")]))
+		self.assertEqual([list(folder.iterdir()) for folder in (home, temporary)], [[], []])
 
 	def test_a_folder_make_n_entered_is_not_read_again(self):
 		files = {"libft/Makefile": "all:\n\t@cc -O0 -c ft.c\n"}
