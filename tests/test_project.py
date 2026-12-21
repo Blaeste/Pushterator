@@ -811,12 +811,13 @@ c.o:
 				self.assertEqual(self.externals_of(["calloc"], "linux").status, "KO")
 
 	def test_make_only_shows_its_commands_for_calloc(self):
-		"""It never builds again, and shows them only once: compile_lines() asks for them too."""
+		"""It never builds again, and shows them only once, with --debug=j: its own make -n -B, apart from the one
+		compile_lines() asks for."""
 		self.make = "make -C libft\n"
 		self.externals_of(["write", "printf"], "linux")
 		self.calls.assert_not_called()
 		self.externals_of(["calloc"], "linux")
-		self.assertEqual([call.args for call in self.calls.call_args_list], [("-n", "-B", "all")])
+		self.assertEqual([call.args for call in self.calls.call_args_list], [("-n", "-B", "--debug=j", "all")])
 
 	def test_the_read_gcc_checks_is_allowed(self):
 		# read(0, buf, n) in a char buf[16], with gcc -O2 and _FORTIFY_SOURCE: nm -D -u on the program.
