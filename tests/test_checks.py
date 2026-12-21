@@ -753,6 +753,14 @@ class TestWhatMakeCompilesWith(unittest.TestCase):
 		makefile = "MAKEFLAGS += --no-print-directory\nall:\n\tmake -C libft\n\tmake -C mlx\n"
 		self.assertEqual(self.optimized(makefile, files), (True, [("all",), ("-C", "libft")]))
 
+	def test_what_follows_two_dashes(self):
+		"""make -C libft -- -e: after --, -e is a goal, not an option; it stays after -- in the make -n -B of libft."""
+		files = {"libft/Makefile": "all:\n\t@cc -O2 -c ft.c\n-e:\n\t@cc -O0 -c ft.c\n"}
+		self.assertEqual(self.optimized("all:\n\tmake -C libft -- -e\n", files),
+			(False, [("all",), ("-C", "libft", "--", "-e")]))
+		self.another()
+		self.assertEqual(self.optimized("all:\n\tmake -C libft --\n", files), (True, [("all",), ("-C", "libft")]))
+
 	def test_a_folder_make_n_entered_is_not_read_again(self):
 		files = {"libft/Makefile": "all:\n\t@cc -O0 -c ft.c\n"}
 		self.assertEqual(self.optimized("all:\n\t$(MAKE) -C libft\n\tmake -C libft\n\tmake all\n", files), (False, [("all",)]))

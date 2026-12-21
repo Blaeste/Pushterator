@@ -672,7 +672,8 @@ def _make_call(words):
 		word = words[index]
 		index += 1
 		if word == "--":
-			given += words[index:]
+			# What follows is goals and VAR=value, even a word that starts with -: kept after --.
+			given += ["--", *words[index:]] if words[index:] else []
 			break
 		options = []
 		if word.startswith("--"):
@@ -716,6 +717,9 @@ def _passed_down(given):
 	while index < len(given):
 		word = given[index]
 		index += 1
+		if word == "--":
+			more = more or any("=" in rest for rest in given[index:])
+			break
 		if word in ("-f", "-I", "-o", "-W"):
 			more, index = more or word == "-I", index + 1
 		elif word in ("-e", "-r", "-R") or word.startswith("--eval="):
