@@ -97,6 +97,22 @@ class TestAGoodProject(ProjectTestCase):
 		self.assertEqual(checks["norm"].status, "KO")
 		self.assertIn("main.c: Error!", checks["norm"].detail)
 
+class TestThePwdOfMake(ProjectTestCase):
+
+	def test_a_makefile_with_pwd_is_built_and_judged_in_the_copy(self):
+		"""$(PWD)/obj for the objects and a $(shell touch $(PWD)/touched), the tester started from the project: make
+		takes PWD as $(PWD), -C does not change it. The copy is built and judged; the project stays as it is."""
+		makefile = GOOD_MAKEFILE.replace("OBJS = $(SRCS:.c=.o)",
+			"OBJ_DIR = $(PWD)/obj\nOBJS = $(SRCS:%.c=$(OBJ_DIR)/%.o)\nX := $(shell touch $(PWD)/touched)")
+		makefile = makefile.replace("%.o: %.c\n", "$(OBJ_DIR)/%.o: %.c\n\t@mkdir -p $(OBJ_DIR)\n")
+		project = make_project(self.folder, makefile)
+		with mock.patch.dict(os.environ, {"PWD": str(project)}):
+			_, result, checks = self.check(project)
+		for key in ("make.build", "make.relink", "make.clean", "make.fclean", "make.re", "bonus.checker"):
+			self.assertEqual(checks[key].status, "OK", (key, checks[key].detail))
+		self.assertTrue(os.access(result.push_swap, os.X_OK))
+		self.assertEqual(sorted(path.name for path in project.iterdir()), ["Makefile", "bonus.c", "main.c"])
+
 class TestBrokenProjects(ProjectTestCase):
 
 	def test_no_makefile(self):
@@ -321,6 +337,30 @@ class TestCallocInAProgram(ProjectTestCase):
 				self.assertEqual(self.verdict(self.project(f"project{number}", libft=libft, build=build))[0], self.ALLOWED)
 		project = self.project("plain", libft=silent.replace("-O2", "-O0"), build="@make -sC libft")
 		self.assertEqual(self.verdict(project)[0], self.FORBIDDEN)
+
+	def test_two_plain_makes_that_do_not_say_where_they_go(self):
+		"""make -C printf --no-print-directory, then make -C libft: both are followed, the libft with its -O."""
+		for number, build in enumerate(("make -C printf --no-print-directory\n\tmake -C libft --no-print-directory",
+				"@make -C printf --no-print-directory\n\t@make -C libft --no-print-directory",
+				"make -C libft --no-print-directory\n\tmake -C printf --no-print-directory")):
+			for flags, expected in (("-O2", self.ALLOWED), ("-O0", self.FORBIDDEN)):
+				with self.subTest(build, flags=flags):
+					project = self.project(f"project{number}{flags}", libft=LIBFT_MAKEFILE.replace("FLAGS", flags), build=build)
+					(project / "printf").mkdir()
+					(project / "printf" / "Makefile").write_text("all:\n\tcc -Wall -c other.c\n")
+					(project / "printf" / "other.c").write_text("int\tft_other(void)\n{\n\treturn (0);\n}\n")
+					self.assertEqual(self.verdict(project)[0], expected)
+
+	def test_a_variable_set_before_a_plain_make(self):
+		"""CFLAGS=-O2 make -C libft: make -n -B in the libft has CFLAGS in its environment, as the shell gives it."""
+		libft = "CFLAGS ?= -Wall -Wextra -Werror\n" + LIBFT_MAKEFILE.replace("cc -Wall -Wextra -Werror FLAGS", "cc $(CFLAGS)")
+		for number, build in enumerate(("CFLAGS=-O2 make -C libft", 'CFLAGS="-Wall -O2" make -C libft',
+			"cd libft && CFLAGS=-O2 make", "env CFLAGS=-O2 make -C libft")):
+			for level, expected in (("-O2", self.ALLOWED), ("-O0", self.FORBIDDEN)):
+				with self.subTest(build, level=level):
+					project = self.project(f"project{number}{level}", libft=libft, build=build.replace("-O2", level))
+					self.assertEqual(self.verdict(project)[0], expected)
+		self.assertEqual(self.verdict(self.project("none", libft=libft))[0], self.FORBIDDEN)
 
 	def test_a_plain_make_in_the_project_folder(self):
 		"""all: make $(NAME) (or make -C ., make -f build.mk): make -n -B again, with the goals and -f of the call."""
@@ -771,12 +811,13 @@ c.o:
 				self.assertEqual(self.externals_of(["calloc"], "linux").status, "KO")
 
 	def test_make_only_shows_its_commands_for_calloc(self):
-		"""It never builds again, and shows them only once: compile_lines() asks for them too."""
+		"""It never builds again, and shows them only once, with --debug=j: its own make -n -B, apart from the one
+		compile_lines() asks for."""
 		self.make = "make -C libft\n"
 		self.externals_of(["write", "printf"], "linux")
 		self.calls.assert_not_called()
 		self.externals_of(["calloc"], "linux")
-		self.assertEqual([call.args for call in self.calls.call_args_list], [("-n", "-B", "all")])
+		self.assertEqual([call.args for call in self.calls.call_args_list], [("-n", "-B", "--debug=j", "all")])
 
 	def test_the_read_gcc_checks_is_allowed(self):
 		# read(0, buf, n) in a char buf[16], with gcc -O2 and _FORTIFY_SOURCE: nm -D -u on the program.
