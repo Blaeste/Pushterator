@@ -384,7 +384,8 @@ class TestThePwdOfMake(unittest.TestCase):
 		workspace = self.workspace()
 		self.assertFalse(checks.optimized(workspace, "all"))
 		self.assertEqual([workspace.dry_runs[run][1].count(f"pwd={folder}\n") for run, folder in (
-			(("-C", "libft"), workspace.path), ((("-C", "libft"), (), "libft"), workspace.path / "libft"))], [1, 1])
+			((checks.JOBS, "-C", "libft"), workspace.path), (((checks.JOBS, "-C", "libft"), (), "libft"), workspace.path / "libft"))],
+			[1, 1])
 		self.assertEqual(self.files(self.project), ["Makefile", "a.c", "libft", "libft/Makefile"])
 
 class TestTheShellCommands(unittest.TestCase):
@@ -450,6 +451,12 @@ class TestTheOptimizedCompile(unittest.TestCase):
 			with self.subTest(words):
 				self.assertFalse(checks.compiles_with_o(words))
 
+def runs(workspace):
+	"""The arguments of each make -n -B of optimized(), without the --debug=j they all start with."""
+	def plain(args):
+		return args[1:] if args[:1] == (checks.JOBS,) else args
+	return [plain(key) if not key or isinstance(key[0], str) else (plain(key[0]), *key[1:]) for key in workspace.dry_runs]
+
 class TestWhatMakeCompilesWith(unittest.TestCase):
 	"""optimized(): read in make -n only, then in each folder a plain make enters; nothing is built, nothing written."""
 
@@ -468,7 +475,7 @@ class TestWhatMakeCompilesWith(unittest.TestCase):
 			(self.project / name).write_text(text)
 		workspace = checks.Workspace(self.project)
 		self.addCleanup(workspace.cleanup)
-		return checks.optimized(workspace, *goals), list(workspace.dry_runs)
+		return checks.optimized(workspace, *goals), runs(workspace)
 
 	def another(self):
 		"""A new project folder, for the next case."""
@@ -737,21 +744,45 @@ class TestWhatMakeCompilesWith(unittest.TestCase):
 		self.assertEqual(self.optimized("all:\n\tmake -C libft\n", library), (True, [("all",), ("-C", "libft")]))
 
 	def test_a_make_that_may_not_say_where_it_goes(self):
-		"""--no-print-directory in the copy: a $(MAKE) may not say where it goes, the lines after it may be those of its
-		make (from another folder): a plain make found after a make that said nothing is not followed."""
+		"""--no-print-directory: a $(MAKE) says nothing of the folder it goes to, but its marked make says where its
+		lines start and end: its plain makes are followed from its folder, and those of make after it too."""
 		files = {"libs/Makefile": "all:\n\tmake -C ft\n", "libs/ft/Makefile": "all:\n\t@cc -O0 -c ft.c\n",
 			"ft/Makefile": "all:\n\t@cc -O2 -c ft.c\n"}
-		for makefile, runs in (("all:\n\t$(MAKE) --no-print-directory -C libs\n", [("-C", "libs"), ("-C", "libs/ft")]),
-				("MAKEFLAGS += --no-print-directory\nall:\n\t$(MAKE) -C libs\n", [("-C", "libs"), ("-C", "libs/ft")]),
-				("all:\n\t$(MAKE) -C libs\n", [("-C", "libs/ft")])):
+		for makefile, run in (("all:\n\t$(MAKE) --no-print-directory -C libs\n", ("-C", "libs/ft")),
+				("MAKEFLAGS += --no-print-directory\nall:\n\t$(MAKE) -C libs\n", ("-C", "libs/ft")),
+				("all:\n\t$(MAKE) -C libs\n", ("-C", "libs/ft")),
+				("all:\n\t@$(MAKE) -s --no-print-directory -C libs\n", ("-C", "libs/ft")),
+				# The shell went to libs: PWD is libs for its make, and for the plain make it runs itself.
+				("all:\n\tcd libs && $(MAKE) --no-print-directory\n", (("-C", "libs/ft"), (), "libs"))):
 			with self.subTest(makefile):
 				self.another()
-				self.assertEqual(self.optimized(makefile, files), (False, [("all",), *runs]))
-		# The first plain make is still followed.
-		self.another()
-		files = {"libft/Makefile": "all:\n\t@cc -O2 -c ft.c\n", "mlx/Makefile": "all:\n\t@cc -c mlx.c\n"}
-		makefile = "MAKEFLAGS += --no-print-directory\nall:\n\tmake -C libft\n\tmake -C mlx\n"
-		self.assertEqual(self.optimized(makefile, files), (True, [("all",), ("-C", "libft")]))
+				self.assertEqual(self.optimized(makefile, files), (False, [("all",), run]))
+				self.another()
+				files_o2 = {**files, "libs/ft/Makefile": "all:\n\t@cc -O2 -c ft.c\n"}
+				self.assertEqual(self.optimized(makefile, files_o2), (True, [("all",), run]))
+		# Two plain makes in a row that say nothing: both are followed.
+		files = {"printf/Makefile": "all:\n\t@cc -Wall -c pf.c\n", "libft/Makefile": "all:\n\t@cc -O2 -c ft.c\n"}
+		for makefile, runs in (("all:\n\tmake -C printf --no-print-directory\n\tmake -C libft --no-print-directory\n",
+					[("-C", "printf"), ("-C", "libft")]),
+				("MAKEFLAGS += --no-print-directory\nall:\n\t@make -C printf\n\t@make -C libft\n",
+					[("-C", "printf"), ("-C", "libft")]),
+				("all:\n\t$(MAKE) --no-print-directory -C printf\n\tmake --no-print-directory -C libft\n",
+					[("-C", "libft")])):
+			with self.subTest(makefile):
+				self.another()
+				self.assertEqual(self.optimized(makefile, files), (True, [("all",), *runs]))
+
+	def test_a_make_whose_level_is_set_again(self):
+		"""MAKELEVEL=0 $(MAKE), env -u MAKELEVEL $(MAKE): its make reads what only make knows; its plain makes are not
+		followed, from no folder (with or without --no-print-directory)."""
+		files = {"libs/Makefile": "all:\n\tmake -C ft\n", "libs/ft/Makefile": "all:\n\t@cc -O2 -c ft.c\n",
+			"ft/Makefile": "all:\n\t@cc -O2 -c ft.c\n"}
+		for call in ("MAKELEVEL=0 $(MAKE) -C libs", "env -u MAKELEVEL $(MAKE) -C libs", "MAKELEVEL= $(MAKE) -C libs",
+				"unset MAKELEVEL; $(MAKE) -C libs", "cd libs && MAKELEVEL=0 $(MAKE)", "env MAKELEVEL=5 $(MAKE) -C libs"):
+			for quiet in ("", " --no-print-directory"):
+				with self.subTest(call + quiet):
+					self.another()
+					self.assertEqual(self.optimized(f"all:\n\t{call}{quiet}\n", files), (False, [("all",)]))
 
 	def test_what_follows_two_dashes(self):
 		"""make -C libft -- -e: after --, -e is a goal, not an option; it stays after -- in the make -n -B of libft."""
@@ -760,6 +791,72 @@ class TestWhatMakeCompilesWith(unittest.TestCase):
 			(False, [("all",), ("-C", "libft", "--", "-e")]))
 		self.another()
 		self.assertEqual(self.optimized("all:\n\tmake -C libft --\n", files), (True, [("all",), ("-C", "libft")]))
+
+	def test_no_plain_make_is_followed_when_make_does_not_say_where_its_lines_end(self):
+		"""Another make (3.81 on macOS may print its children otherwise), --debug=j refused or its lines in another
+		form: no Reaping line read, no plain make followed (KO, never a WARN)."""
+		files = {"libft/Makefile": "all:\n\t@cc -O2 -c ft.c\n"}
+		with mock.patch.object(checks, "_reaps", return_value=False):
+			self.assertEqual(self.optimized("all:\n\tmake -C libft\n", files), (False, [("all",)]))
+		self.another()
+		with mock.patch.object(checks.Workspace, "marked_make", return_value=None):
+			# Without the marked make: the plain makes of make alone, none after a line make ran.
+			self.assertEqual(self.optimized("all:\n\tmake -C libft\n", files), (True, [("all",), ("-C", "libft")]))
+			self.another()
+			self.assertEqual(self.optimized("all:\n\t+@true\n\tmake -C libft\n", files), (False, [("all",)]))
+
+	def test_what_a_line_make_runs_prints_is_not_its_own(self):
+		"""A + line or the shell of a $(MAKE) may print what reads as a plain make: not followed. A line of make before
+		it, or a $(MAKE) whose output is hidden, still is."""
+		files = {"libft/Makefile": "all:\n\t@cc -O2 -c ft.c\n", "libs/Makefile": "all:\n\t@cc -Wall -c l.c\n"}
+		for makefile, expected in (("all:\n\t+echo make -C libft\n", (False, [("all",)])),
+				("all:\n\t+@echo make -C libft >&2\n", (False, [("all",)])),
+				("all:\n\t$(MAKE) -C libs; echo make -C libft >&2\n", (False, [("all",)])),
+				("all:\n\techo make -C libft; $(MAKE) --no-print-directory -C libs && echo make -C libft\n",
+					(False, [("all",)])),
+				("all:\n\t$(MAKE) -C libs\n\t+@echo make -C libft\n", (False, [("all",)])),
+				("all:\n\tmake -C libft\n\t+@true\n", (True, [("all",), ("-C", "libft")])),
+				("all:\n\t$(MAKE) -C libft > /dev/null\n", (True, [("all",), ("-C", "libft")]))):
+			with self.subTest(makefile):
+				self.another()
+				self.assertEqual(self.optimized(makefile, files), expected)
+
+	def test_when_make_may_print_the_lines_of_its_children_elsewhere(self):
+		"""make -j (their lines mix), -Orecurse (after their Reaping line), --debug or -d (what make says of them): with
+		a line make runs, no plain make is followed. Without one, the lines are all of make: followed."""
+		files = {"libs/Makefile": "all:\n\t@cc -Wall -c l.c\n", "libft/Makefile": "all:\n\t@cc -O2 -c ft.c\n"}
+		for settings in ("MAKEFLAGS += -j4\n", "MAKEFLAGS += -Orecurse\n", "MAKEFLAGS += --output-sync=recurse\n",
+				"MAKEFLAGS += --debug=n\n", "MAKEFLAGS += -d\n", "MAKEFLAGS += -j2 -Otarget\n"):
+			with self.subTest(settings):
+				self.another()
+				self.assertEqual(self.optimized(f"{settings}all:\n\t$(MAKE) -C libs\n\tmake -C libft\n", files),
+					(False, [("all",)]))
+		for call in ("$(MAKE) --debug=n -C libs", "$(MAKE) -Orecurse -C libs"):
+			with self.subTest(call):
+				self.another()
+				self.assertEqual(self.optimized(f"all:\n\t{call}\n\tmake -C libft\n", files), (False, [("all",)]))
+		self.another()
+		self.assertEqual(self.optimized("MAKEFLAGS += -j4\nall:\n\tmake -C libft\n", files),
+			(True, [("all",), ("-C", "libft")]))
+
+	def test_the_make_n_of_optimized_is_apart(self):
+		"""Its make -n -B has --debug=j and the marked make as MAKE; the make -n -B of the other checks has neither.
+		The marked make is in the temporary folder, out of the copy, and goes with it."""
+		(self.project / "Makefile").write_text("all:\n\t$(MAKE) -C libs\n")
+		(self.project / "libs").mkdir()
+		(self.project / "libs" / "Makefile").write_text("all:\n\t@cc -Wall -c l.c\n")
+		workspace = checks.Workspace(self.project)
+		self.addCleanup(workspace.cleanup)
+		_, plain = workspace.dry_run("all")
+		self.assertFalse(checks.optimized(workspace, "all"))
+		marked = workspace.marked_make()
+		self.assertEqual(list(workspace.dry_runs), [("all",), (checks.JOBS, "all")])
+		self.assertNotIn(marked, plain)
+		self.assertIn(f"{marked}: start", workspace.dry_runs[(checks.JOBS, "all")][1])
+		self.assertEqual(Path(marked).parent.parent, workspace.root)
+		self.assertFalse(any(path.name.startswith("reaps-") for path in workspace.root.iterdir()))
+		workspace.cleanup()
+		self.assertFalse(Path(marked).exists())
 
 	def test_a_folder_make_n_entered_is_not_read_again(self):
 		files = {"libft/Makefile": "all:\n\t@cc -O0 -c ft.c\n"}
@@ -824,6 +921,120 @@ class TestWhatMakeCompilesWith(unittest.TestCase):
 		makefile = "all:\n" + "".join(f"\tmake -C lib{number}\n" for number in range(12))
 		optimized, runs = self.optimized(makefile, files)
 		self.assertEqual((optimized, len(runs)), (False, 1 + checks.MAX_FOLDERS))
+
+class TestTheChildrenOfMake(unittest.TestCase):
+	"""_reaps() and _read(): the lines make -n -B --debug=j prints, with the marked make as $(MAKE)."""
+
+	MARKER = "/tmp/t/make-x/make"
+
+	def setUp(self):
+		folder = tempfile.TemporaryDirectory()
+		self.addCleanup(folder.cleanup)
+		self.root = os.path.realpath(folder.name)
+		patcher = mock.patch.dict(checks._REAPS, clear=True)
+		patcher.start()
+		self.addCleanup(patcher.stop)
+
+	def read(self, *lines, marker=MARKER):
+		"""(compiled, the folders of the plain makes kept, from the root, info) for these lines: of a make that passes
+		down only what the tester knows (its more is false)."""
+		top = checks._Make(self.root, self.root, (), False)
+		compiled, calls, info = checks._read("\n".join(lines) + "\n", top, set(), marker)
+		return compiled, [os.path.relpath(call[-1][0], self.root) for call in calls if not call[1]], info
+
+	def start(self, pid, folder=".", level="1", flags="Bn --debug=j"):
+		where = os.path.join(self.root, folder)
+		return f"{self.MARKER}: start {pid}\x1f{where}\x1f{where}\x1f{level}\x1f{flags}"
+
+	def end(self, pid):
+		return f"{self.MARKER}: end {pid}"
+
+	def reaped(self, pid, how="winning"):
+		return f"Reaping {how} child 0x55d0c3a1b2c0 PID {pid} "
+
+	def test_the_make_of_the_path_prints_its_reaping_lines(self):
+		"""Asked once, in a folder of ours that is removed after."""
+		self.assertTrue(checks._reaps(self.root))
+		self.assertEqual(os.listdir(self.root), [])
+		with mock.patch.object(checks, "run_program") as program:
+			self.assertTrue(checks._reaps(self.root))
+		program.assert_not_called()
+
+	def test_a_make_that_does_not(self):
+		"""Another form, or none, or --debug=j refused: False, and the folder is removed."""
+		for stdout, code in (("make: Entering directory '/x'\ntrue\n", 0),
+				("Recuperation du fils gagnant 0x55d0c3a1b2c0 PID 12 \n", 0),
+				("Reaping winning child 0x55d0c3a1b2c0 PID 12 \n", 2), ("", 2),
+				("Reaping winning child 0x55d0c3a1b2c0 (all) PID 12\n", 0)):
+			with self.subTest(stdout, code=code), mock.patch.object(checks, "run_program",
+					return_value=run.Run(stdout, "", code)):
+				checks._REAPS.clear()
+				self.assertFalse(checks._reaps(self.root))
+				self.assertEqual(os.listdir(self.root), [])
+
+	def test_the_lines_of_make_and_of_its_children(self):
+		self.assertEqual(self.read("make -C a", "make -C b")[:2], (False, ["a", "b"]))
+		# A $(MAKE): what its make prints between start and end is its own, from its folder.
+		self.assertEqual(self.read(f"{self.MARKER} -C a", self.start(7), "make -C b", self.end(7), self.reaped(7),
+			"make -C c")[:2], (False, ["a", "a/b", "c"]))
+		# What its shell printed before and after the make: no plain make.
+		self.assertEqual(self.read(f"echo make -C x; {self.MARKER} -C a; echo make -C y", "make -C x", self.start(7),
+			"make -C b", self.end(7), "make -C y", self.reaped(7))[:2], (False, ["a", "a/b"]))
+		# Its output hidden: the line itself is still followed.
+		self.assertEqual(self.read(f"{self.MARKER} -C a > /dev/null", self.reaped(7))[:2], (False, ["a"]))
+		# A line that starts two makes: the one its Entering line names; none without one.
+		two = f"{self.MARKER} -C a; {self.MARKER} -C b"
+		entering = f"make[1]: Entering directory '{self.root}/b'"
+		self.assertEqual(self.read(two, self.start(7), entering, "make -C c", self.end(7), self.reaped(7))[:2],
+			(False, ["a", "b", "b/c"]))
+		self.assertEqual(self.read(two, self.start(7), "make -C c", self.end(7), self.reaped(7))[:2], (False, ["a", "b"]))
+
+	def test_what_a_marked_make_got(self):
+		"""Its level set again, or no --debug=j: its plain makes are not followed. -j: job tokens. Another --debug, -d,
+		-Orecurse: make may print the lines of its children elsewhere."""
+		lines = (f"{self.MARKER} -C a", "START", "make -C b", self.end(7), self.reaped(7))
+		def read(**start):
+			return self.read(*(self.start(7, **start) if line == "START" else line for line in lines))
+		self.assertEqual(read()[1], ["a", "a/b"])
+		for start in ({"level": ""}, {"level": "0"}, {"level": "2"}, {"flags": "Bn"}, {"flags": ""},
+				{"flags": "Bn -- --debug=j"}):
+			with self.subTest(start):
+				self.assertEqual(read(**start)[1], ["a"])
+		for flags in ("Bn -j2 --debug=j --jobserver-auth=3,4", "Bjn --debug=j"):
+			with self.subTest(flags):
+				self.assertEqual(read(flags=flags)[2]["tokens"], True)
+		for flags in ("Bdn --debug=j", "Bn --debug=j --debug=v", "Bn -Orecurse --debug=j",
+				"Bn --output-sync=recurse --debug=j", "Bn --debug=all"):
+			with self.subTest(flags):
+				self.assertTrue(read(flags=flags)[2]["unsure"])
+		self.assertEqual(read(flags="Bns -Otarget --debug=j -- CFLAGS=-O2")[1:], (["a", "a/b"],
+			{"children": 1, "tokens": False, "unsure": False}))
+
+	def test_a_line_make_runs_without_the_marked_make(self):
+		"""A + line: what it printed comes before its Reaping line, after it; only the first line is surely of make."""
+		self.assertEqual(self.read("make -C a", "make -C b", "echo make -C c", "make -C c", self.reaped(7))[:2],
+			(False, ["a"]))
+		self.assertEqual(self.read("echo make -C c", "make -C c", self.reaped(7), "make -C d")[:2], (False, ["d"]))
+
+	def test_lines_it_cannot_read(self):
+		"""Another form of a line of the children, an end that is not the one of its make, an end missing: unsure."""
+		for lines in (("make -C a", "Live child 0x55d0c3a1b2c0 (all) PID 7 and more"),
+				("make -C a", "Reaping winning child 0x55d0c3a1b2c0 (all) PID 7"),
+				(f"{self.MARKER} -C a", self.start(7), self.end(8), self.reaped(7)),
+				(f"{self.MARKER} -C a", self.end(7), self.reaped(7)),
+				(f"{self.MARKER} -C a", self.start(7), "make -C b"),
+				(f"{self.MARKER} -C a", self.start(7), self.end(7), "make -C b")):
+			with self.subTest(lines):
+				self.assertTrue(self.read(*lines)[2]["unsure"])
+		info = self.read("make -C a", "Need a job token; we don't have children",
+			"Putting child 0x55d0c3a1b2c0 (all) PID 7 on the chain.", "Live child 0x55d0c3a1b2c0 (all) PID 7 ",
+			self.reaped(7), "Removing child 0x55d0c3a1b2c0 PID 7 from chain.")[2]
+		self.assertEqual(info, {"children": 1, "tokens": True, "unsure": False})
+
+	def test_what_make_printed_on_its_errors(self):
+		"""After "<marker>: errors": a compile counts, a plain make is not followed."""
+		self.assertEqual(self.read("make -C a", f"{self.MARKER}: errors", "make -C b")[:2], (False, ["a"]))
+		self.assertTrue(self.read("make -C a", f"{self.MARKER}: errors", "cc -O2 -c b.c")[0])
 
 if __name__ == "__main__":
 	unittest.main()
