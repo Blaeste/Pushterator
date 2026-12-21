@@ -338,6 +338,19 @@ class TestCallocInAProgram(ProjectTestCase):
 		project = self.project("plain", libft=silent.replace("-O2", "-O0"), build="@make -sC libft")
 		self.assertEqual(self.verdict(project)[0], self.FORBIDDEN)
 
+	def test_two_plain_makes_that_do_not_say_where_they_go(self):
+		"""make -C printf --no-print-directory, then make -C libft: both are followed, the libft with its -O."""
+		for number, build in enumerate(("make -C printf --no-print-directory\n\tmake -C libft --no-print-directory",
+				"@make -C printf --no-print-directory\n\t@make -C libft --no-print-directory",
+				"make -C libft --no-print-directory\n\tmake -C printf --no-print-directory")):
+			for flags, expected in (("-O2", self.ALLOWED), ("-O0", self.FORBIDDEN)):
+				with self.subTest(build, flags=flags):
+					project = self.project(f"project{number}{flags}", libft=LIBFT_MAKEFILE.replace("FLAGS", flags), build=build)
+					(project / "printf").mkdir()
+					(project / "printf" / "Makefile").write_text("all:\n\tcc -Wall -c other.c\n")
+					(project / "printf" / "other.c").write_text("int\tft_other(void)\n{\n\treturn (0);\n}\n")
+					self.assertEqual(self.verdict(project)[0], expected)
+
 	def test_a_variable_set_before_a_plain_make(self):
 		"""CFLAGS=-O2 make -C libft: make -n -B in the libft has CFLAGS in its environment, as the shell gives it."""
 		libft = "CFLAGS ?= -Wall -Wextra -Werror\n" + LIBFT_MAKEFILE.replace("cc -Wall -Wextra -Werror FLAGS", "cc $(CFLAGS)")
